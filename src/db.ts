@@ -51,6 +51,137 @@ export function inferJobSeniority(title: string, description = ''): JobSeniority
   return 'pleno';
 }
 
+/**
+ * Seed demo (perfil fictício de exemplo) — só é inserido com
+ * CAMALEAO_SEED_DEMO=1. Por padrão o banco nasce neutro/vazio.
+ * As constantes também servem para a limpeza de placeholders na importação
+ * de CV: só linhas exatamente iguais ao seed são removidas.
+ */
+const DEMO_PROFILE = {
+  name: 'Seu Nome (DevOps / Cloud / SRE)',
+  titlePt: 'DevOps Engineer | Cloud AWS (SAA-C03) | CI/CD & Containers',
+  titleEn: 'DevOps Engineer | AWS Certified (SAA-C03) | CI/CD & Containers',
+  email: 'seu.email@exemplo.com',
+  phone: '+55 (11) 99999-9999',
+  linkedin: 'https://www.linkedin.com/in/seu-perfil',
+  github: 'https://github.com/seu-usuario',
+  locationPt: 'Brasil (Remoto)',
+  locationEn: 'Brazil (Remote)',
+  baseSummaryPt:
+    'Profissional DevOps com certificação AWS Solutions Architect Associate (SAA-C03), forte domínio em Docker, automação de esteiras CI/CD com GitHub Actions e entrega contínua GitOps com ArgoCD. Curva de aprendizado acelerada e alta adaptabilidade entre provedores Cloud e ferramentas de infraestrutura.',
+  baseSummaryEn:
+    'DevOps Engineer holding the AWS Solutions Architect Associate (SAA-C03) certification, with strong hands-on expertise in Docker containerization, CI/CD pipelines using GitHub Actions, and GitOps continuous delivery with ArgoCD. Fast learner with high adaptability across cloud providers and infrastructure stacks.'
+};
+
+const DEMO_CERTIFICATION = {
+  name: 'AWS Certified Solutions Architect - Associate',
+  code: 'SAA-C03',
+  issuer: 'Amazon Web Services (AWS)',
+  year: '2028'
+};
+
+const DEMO_EDUCATION = {
+  course: 'Tecnologia da Informação / Redes & Cloud',
+  institution: 'Instituição de Ensino Superior',
+  degree: 'Graduação',
+  status: 'Concluído',
+  year: '2024'
+};
+
+const DEMO_PROJECT = {
+  name: 'Homelab Kubernetes (Kind) & GitOps com ArgoCD',
+  techStack: ['Kubernetes', 'YAML', 'ArgoCD', 'Docker', 'Kind', 'GitOps'],
+  descriptionPt:
+    'Provisionamento de cluster Kubernetes local com Kind, configuração declarativa de manifestos YAML (Deployments, Services) e entrega contínua GitOps gerenciada pelo ArgoCD.',
+  descriptionEn:
+    'Local Kubernetes cluster provisioning with Kind, declarative YAML manifests (Deployments, Services), and GitOps continuous delivery managed by ArgoCD.'
+};
+
+const DEMO_LANGUAGES = [
+  { language: 'Português', proficiency: 'Nativo / Fluente' },
+  { language: 'Inglês', proficiency: 'Intermediário / Leitura Técnica' }
+];
+
+const DEMO_EXPERIENCE = {
+  role: 'DevOps & Cloud Engineer',
+  company: 'Experiência Prática / Projetos Cloud',
+  period: '2023 - Atual',
+  descriptionPt:
+    'Automação de esteiras CI/CD com GitHub Actions, containerização de aplicações com Docker, entrega contínua GitOps com ArgoCD e arquitetura AWS (SAA-C03).',
+  descriptionEn:
+    'CI/CD pipeline automation with GitHub Actions, Docker containerization, GitOps continuous delivery with ArgoCD, and AWS architecture (SAA-C03).'
+};
+
+// Keywords somente com aliases evidenciados da própria skill — nada de
+// ferramentas vizinhas (gitlab/jenkins na skill de GitHub Actions, eks/aks/gke
+// na de Kubernetes, prometheus na de Grafana etc.), que geravam match falso.
+const DEMO_SKILLS: Omit<Skill, 'id'>[] = [
+  {
+    name: 'Docker',
+    category: 'Containers',
+    level: 'solid',
+    keywords: ['docker', 'dockerfile', 'containers', 'containerizacao', 'containerization', 'docker-compose', 'multi-stage'],
+    honestFramingPt: 'Forte experiência na criação e otimização de imagens Docker (multi-stage builds), padronização de ambientes em containers, Docker Compose e troubleshooting de aplicações containerizadas.',
+    honestFramingEn: 'Strong hands-on experience building and optimizing Docker images (multi-stage builds), standardizing containerized environments, Docker Compose, and container troubleshooting.'
+  },
+  {
+    name: 'AWS (SAA-C03)',
+    category: 'Cloud',
+    level: 'solid',
+    keywords: ['aws', 'amazon web services', 'saa-c03', 'ec2', 's3', 'iam', 'vpc', 'rds', 'cloudwatch', 'route53', 'alb'],
+    honestFramingPt: 'Certificado AWS Certified Solutions Architect – Associate (SAA-C03), com domínio da arquitetura de serviços core (EC2, VPC, IAM, S3, RDS, CloudWatch) e práticas de segurança, resiliência e otimização de custos em nuvem.',
+    honestFramingEn: 'AWS Certified Solutions Architect – Associate (SAA-C03), skilled in core cloud architecture (EC2, VPC, IAM, S3, RDS, CloudWatch) as well as cloud security, high availability, and cost optimization.'
+  },
+  {
+    name: 'Git & GitHub Actions',
+    category: 'CI/CD',
+    level: 'practical',
+    keywords: ['git', 'github', 'github actions', 'ci/cd', 'cicd', 'pipelines', 'esteira', 'continuous integration', 'continuous delivery'],
+    honestFramingPt: 'Construção e manutenção de pipelines de CI/CD automatizadas com GitHub Actions e versionamento Git (build, testes, análise e deploy de imagens Docker), com rápida adaptação a outras plataformas de CI/CD.',
+    honestFramingEn: 'Building and maintaining automated CI/CD pipelines with GitHub Actions and Git workflows (automated builds, testing, and Docker image delivery), with rapid adaptability to other CI/CD platforms.'
+  },
+  {
+    name: 'ArgoCD',
+    category: 'GitOps',
+    level: 'practical',
+    keywords: ['argocd', 'argo cd', 'gitops', 'continuous deployment', 'entrega continua'],
+    honestFramingPt: 'Implementação e operação de fluxos GitOps e entrega contínua utilizando ArgoCD sincronizado a repositórios Git para automação declarativa de deploys.',
+    honestFramingEn: 'Implementing and operating GitOps continuous delivery workflows using ArgoCD synced with Git repositories for declarative deployment automation.'
+  },
+  {
+    name: 'Kubernetes',
+    category: 'Orquestração',
+    level: 'evolving',
+    keywords: ['kubernetes', 'k8s', 'yaml', 'manifestos', 'manifests', 'pods', 'deployments', 'ingress', 'kind'],
+    honestFramingPt: 'Escrita e manutenção de manifestos YAML para Kubernetes (Deployments, Services, ConfigMaps, Secrets, Ingress) integrados a fluxos GitOps com ArgoCD e containerização Docker.',
+    honestFramingEn: 'Authoring and maintaining Kubernetes YAML manifests (Deployments, Services, ConfigMaps, Secrets, Ingress) integrated with ArgoCD GitOps workflows and Docker containers.'
+  },
+  {
+    name: 'Terraform',
+    category: 'IaC',
+    level: 'evolving',
+    keywords: ['terraform', 'iac', 'infraestrutura como codigo', 'infrastructure as code', 'hcl'],
+    honestFramingPt: 'Provisionamento declarativo de recursos em nuvem utilizando Infraestrutura como Código (Terraform / HCL) integrado ao controle de versão.',
+    honestFramingEn: 'Declarative cloud resource provisioning using Infrastructure as Code (Terraform / HCL) integrated with version control.'
+  },
+  {
+    name: 'Ansible',
+    category: 'Configuração',
+    level: 'evolving',
+    keywords: ['ansible', 'playbooks', 'configuration management'],
+    honestFramingPt: 'Automação de configuração e padronização de servidores Linux utilizando playbooks e roles em Ansible.',
+    honestFramingEn: 'Server configuration automation and Linux standardization using Ansible playbooks and roles.'
+  },
+  {
+    name: 'Grafana & Observabilidade',
+    category: 'Observabilidade',
+    level: 'evolving',
+    keywords: ['grafana', 'observabilidade', 'observability', 'monitoramento', 'monitoring', 'dashboards'],
+    honestFramingPt: 'Configuração de dashboards e visualização de métricas de infraestrutura e aplicações com Grafana para monitoramento e observabilidade.',
+    honestFramingEn: 'Configuring infrastructure and application metrics dashboards with Grafana to support monitoring and observability.'
+  }
+];
+
 export class AppDatabase {
   private db: DatabaseSync;
   private dataDir: string;
@@ -175,7 +306,7 @@ export class AppDatabase {
         language TEXT NOT NULL DEFAULT 'pt-BR',
         status TEXT NOT NULL DEFAULT 'abertas',
         reject_reason TEXT DEFAULT '',
-        match_score INTEGER NOT NULL DEFAULT 75,
+        match_score INTEGER NOT NULL DEFAULT 0,
         recruiter_name TEXT NOT NULL DEFAULT '',
         recruiter_url TEXT NOT NULL DEFAULT '',
         recruiter_email TEXT NOT NULL DEFAULT '',
@@ -210,7 +341,26 @@ export class AppDatabase {
   private seedIfEmpty(): void {
     const existing = this.db.prepare('SELECT id FROM profile WHERE id = 1').get();
     if (!existing) {
-      const certs = ['AWS Certified Solutions Architect - Associate (SAA-C03)'];
+      // Seed neutro por padrão: perfil vazio, sem skills/certificações/
+      // projetos/experiência/idiomas de exemplo. O perfil demo só entra com
+      // CAMALEAO_SEED_DEMO=1. Banco existente nunca é alterado aqui.
+      const seedDemo = process.env.CAMALEAO_SEED_DEMO === '1';
+      const profileSeed = seedDemo
+        ? DEMO_PROFILE
+        : {
+            name: 'Seu Nome',
+            titlePt: '',
+            titleEn: '',
+            email: '',
+            phone: '',
+            linkedin: '',
+            github: '',
+            locationPt: '',
+            locationEn: '',
+            baseSummaryPt: '',
+            baseSummaryEn: ''
+          };
+      const certs = seedDemo ? [`${DEMO_CERTIFICATION.name} (${DEMO_CERTIFICATION.code})`] : [];
       this.db
         .prepare(
           `INSERT INTO profile (
@@ -219,139 +369,72 @@ export class AppDatabase {
           ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
-          'Seu Nome (DevOps / Cloud / SRE)',
-          'DevOps Engineer | Cloud AWS (SAA-C03) | CI/CD & Containers',
-          'DevOps Engineer | AWS Certified (SAA-C03) | CI/CD & Containers',
-          'seu.email@exemplo.com',
-          '+55 (11) 99999-9999',
-          'https://www.linkedin.com/in/seu-perfil',
-          'https://github.com/seu-usuario',
-          'Brasil (Remoto)',
-          'Brazil (Remote)',
-          'Profissional DevOps com certificação AWS Solutions Architect Associate (SAA-C03), forte domínio em Docker, automação de esteiras CI/CD com GitHub Actions e entrega contínua GitOps com ArgoCD. Curva de aprendizado acelerada e alta adaptabilidade entre provedores Cloud e ferramentas de infraestrutura.',
-          'DevOps Engineer holding the AWS Solutions Architect Associate (SAA-C03) certification, with strong hands-on expertise in Docker containerization, CI/CD pipelines using GitHub Actions, and GitOps continuous delivery with ArgoCD. Fast learner with high adaptability across cloud providers and infrastructure stacks.',
+          profileSeed.name,
+          profileSeed.titlePt,
+          profileSeed.titleEn,
+          profileSeed.email,
+          profileSeed.phone,
+          profileSeed.linkedin,
+          profileSeed.github,
+          profileSeed.locationPt,
+          profileSeed.locationEn,
+          profileSeed.baseSummaryPt,
+          profileSeed.baseSummaryEn,
           JSON.stringify(certs)
         );
 
-      this.db
-        .prepare('INSERT OR IGNORE INTO certifications (name, code, issuer, year, credential_url) VALUES (?, ?, ?, ?, ?)')
-        .run('AWS Certified Solutions Architect - Associate', 'SAA-C03', 'Amazon Web Services (AWS)', '2028', '');
+      if (seedDemo) {
+        this.db
+          .prepare('INSERT OR IGNORE INTO certifications (name, code, issuer, year, credential_url) VALUES (?, ?, ?, ?, ?)')
+          .run(DEMO_CERTIFICATION.name, DEMO_CERTIFICATION.code, DEMO_CERTIFICATION.issuer, DEMO_CERTIFICATION.year, '');
 
-      this.db
-        .prepare('INSERT INTO educations (course, institution, degree, status, year) VALUES (?, ?, ?, ?, ?)')
-        .run('Tecnologia da Informação / Redes & Cloud', 'Instituição de Ensino Superior', 'Graduação', 'Concluído', '2024');
+        this.db
+          .prepare('INSERT INTO educations (course, institution, degree, status, year) VALUES (?, ?, ?, ?, ?)')
+          .run(DEMO_EDUCATION.course, DEMO_EDUCATION.institution, DEMO_EDUCATION.degree, DEMO_EDUCATION.status, DEMO_EDUCATION.year);
 
-      this.db
-        .prepare(
-          'INSERT OR IGNORE INTO personal_projects (name, tech_stack_json, description_pt, description_en, url) VALUES (?, ?, ?, ?, ?)'
-        )
-        .run(
-          'Homelab Kubernetes (Kind) & GitOps com ArgoCD',
-          JSON.stringify(['Kubernetes', 'YAML', 'ArgoCD', 'Docker', 'Kind', 'GitOps']),
-          'Provisionamento de cluster Kubernetes local com Kind, configuração declarativa de manifestos YAML (Deployments, Services) e entrega contínua GitOps gerenciada pelo ArgoCD.',
-          'Local Kubernetes cluster provisioning with Kind, declarative YAML manifests (Deployments, Services), and GitOps continuous delivery managed by ArgoCD.',
-          ''
-        );
+        this.db
+          .prepare(
+            'INSERT OR IGNORE INTO personal_projects (name, tech_stack_json, description_pt, description_en, url) VALUES (?, ?, ?, ?, ?)'
+          )
+          .run(
+            DEMO_PROJECT.name,
+            JSON.stringify(DEMO_PROJECT.techStack),
+            DEMO_PROJECT.descriptionPt,
+            DEMO_PROJECT.descriptionEn,
+            ''
+          );
 
-      this.db
-        .prepare('INSERT OR IGNORE INTO languages (language, proficiency) VALUES (?, ?)')
-        .run('Português', 'Nativo / Fluente');
-      this.db
-        .prepare('INSERT OR IGNORE INTO languages (language, proficiency) VALUES (?, ?)')
-        .run('Inglês', 'Intermediário / Leitura Técnica');
-
-      this.db
-        .prepare('INSERT INTO experiences (role, company, period, description_pt, description_en) VALUES (?, ?, ?, ?, ?)')
-        .run(
-          'DevOps & Cloud Engineer',
-          'Experiência Prática / Projetos Cloud',
-          '2023 - Atual',
-          'Automação de esteiras CI/CD com GitHub Actions, containerização de aplicações com Docker, entrega contínua GitOps com ArgoCD e arquitetura AWS (SAA-C03).',
-          'CI/CD pipeline automation with GitHub Actions, Docker containerization, GitOps continuous delivery with ArgoCD, and AWS architecture (SAA-C03).'
-        );
-
-      const initialSkills: Omit<Skill, 'id'>[] = [
-        {
-          name: 'Docker',
-          category: 'Containers',
-          level: 'solid',
-          keywords: ['docker', 'dockerfile', 'containers', 'containerizacao', 'containerization', 'docker-compose', 'multi-stage'],
-          honestFramingPt: 'Forte experiência na criação e otimização de imagens Docker (multi-stage builds), padronização de ambientes em containers, Docker Compose e troubleshooting de aplicações containerizadas.',
-          honestFramingEn: 'Strong hands-on experience building and optimizing Docker images (multi-stage builds), standardizing containerized environments, Docker Compose, and container troubleshooting.'
-        },
-        {
-          name: 'AWS (SAA-C03)',
-          category: 'Cloud',
-          level: 'solid',
-          keywords: ['aws', 'amazon web services', 'saa-c03', 'ec2', 's3', 'iam', 'vpc', 'rds', 'cloudwatch', 'route53', 'alb', 'cloud'],
-          honestFramingPt: 'Certificado AWS Certified Solutions Architect – Associate (SAA-C03), com domínio da arquitetura de serviços core (EC2, VPC, IAM, S3, RDS, CloudWatch) e práticas de segurança, resiliência e otimização de custos em nuvem.',
-          honestFramingEn: 'AWS Certified Solutions Architect – Associate (SAA-C03), skilled in core cloud architecture (EC2, VPC, IAM, S3, RDS, CloudWatch) as well as cloud security, high availability, and cost optimization.'
-        },
-        {
-          name: 'Git & GitHub Actions',
-          category: 'CI/CD',
-          level: 'practical',
-          keywords: ['git', 'github', 'github actions', 'ci/cd', 'cicd', 'pipelines', 'esteira', 'continuous integration', 'continuous delivery', 'gitlab ci', 'jenkins', 'azure devops'],
-          honestFramingPt: 'Construção e manutenção de pipelines de CI/CD automatizadas com GitHub Actions e versionamento Git (build, testes, análise e deploy de imagens Docker), com rápida adaptação a outras plataformas de CI/CD.',
-          honestFramingEn: 'Building and maintaining automated CI/CD pipelines with GitHub Actions and Git workflows (automated builds, testing, and Docker image delivery), with rapid adaptability to other CI/CD platforms.'
-        },
-        {
-          name: 'ArgoCD',
-          category: 'GitOps',
-          level: 'practical',
-          keywords: ['argocd', 'argo cd', 'gitops', 'continuous deployment', 'entrega continua'],
-          honestFramingPt: 'Implementação e operação de fluxos GitOps e entrega contínua utilizando ArgoCD sincronizado a repositórios Git para automação declarativa de deploys.',
-          honestFramingEn: 'Implementing and operating GitOps continuous delivery workflows using ArgoCD synced with Git repositories for declarative deployment automation.'
-        },
-        {
-          name: 'Kubernetes',
-          category: 'Orquestração',
-          level: 'evolving',
-          keywords: ['kubernetes', 'k8s', 'yaml', 'manifestos', 'manifests', 'pods', 'deployments', 'services', 'ingress', 'kind', 'eks', 'aks', 'gke'],
-          honestFramingPt: 'Escrita e manutenção de manifestos YAML para Kubernetes (Deployments, Services, ConfigMaps, Secrets, Ingress) integrados a fluxos GitOps com ArgoCD e containerização Docker.',
-          honestFramingEn: 'Authoring and maintaining Kubernetes YAML manifests (Deployments, Services, ConfigMaps, Secrets, Ingress) integrated with ArgoCD GitOps workflows and Docker containers.'
-        },
-        {
-          name: 'Terraform',
-          category: 'IaC',
-          level: 'evolving',
-          keywords: ['terraform', 'iac', 'infraestrutura como codigo', 'infrastructure as code', 'hcl'],
-          honestFramingPt: 'Provisionamento declarativo de recursos em nuvem utilizando Infraestrutura como Código (Terraform / HCL) integrado ao controle de versão.',
-          honestFramingEn: 'Declarative cloud resource provisioning using Infrastructure as Code (Terraform / HCL) integrated with version control.'
-        },
-        {
-          name: 'Ansible',
-          category: 'Configuração',
-          level: 'evolving',
-          keywords: ['ansible', 'playbooks', 'automacao', 'configuracao', 'configuration management', 'linux'],
-          honestFramingPt: 'Automação de configuração e padronização de servidores Linux utilizando playbooks e roles em Ansible.',
-          honestFramingEn: 'Server configuration automation and Linux standardization using Ansible playbooks and roles.'
-        },
-        {
-          name: 'Grafana & Observabilidade',
-          category: 'Observabilidade',
-          level: 'evolving',
-          keywords: ['grafana', 'observabilidade', 'observability', 'prometheus', 'monitoramento', 'monitoring', 'dashboards', 'alertas', 'sre'],
-          honestFramingPt: 'Configuração de dashboards e visualização de métricas de infraestrutura e aplicações com Grafana para monitoramento e observabilidade.',
-          honestFramingEn: 'Configuring infrastructure and application metrics dashboards with Grafana to support monitoring and observability.'
+        for (const lang of DEMO_LANGUAGES) {
+          this.db
+            .prepare('INSERT OR IGNORE INTO languages (language, proficiency) VALUES (?, ?)')
+            .run(lang.language, lang.proficiency);
         }
-      ];
 
-      const insertSkill = this.db.prepare(
-        `INSERT INTO skills (name, category, level, keywords_json, honest_framing_pt, honest_framing_en, project_note)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      );
+        this.db
+          .prepare('INSERT INTO experiences (role, company, period, description_pt, description_en) VALUES (?, ?, ?, ?, ?)')
+          .run(
+            DEMO_EXPERIENCE.role,
+            DEMO_EXPERIENCE.company,
+            DEMO_EXPERIENCE.period,
+            DEMO_EXPERIENCE.descriptionPt,
+            DEMO_EXPERIENCE.descriptionEn
+          );
 
-      for (const s of initialSkills) {
-        insertSkill.run(
-          s.name,
-          s.category,
-          s.level,
-          JSON.stringify(s.keywords),
-          s.honestFramingPt,
-          s.honestFramingEn,
-          ''
+        const insertSkill = this.db.prepare(
+          `INSERT INTO skills (name, category, level, keywords_json, honest_framing_pt, honest_framing_en, project_note)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
         );
+        for (const s of DEMO_SKILLS) {
+          insertSkill.run(
+            s.name,
+            s.category,
+            s.level,
+            JSON.stringify(s.keywords),
+            s.honestFramingPt,
+            s.honestFramingEn,
+            ''
+          );
+        }
       }
     }
 
@@ -374,13 +457,13 @@ export class AppDatabase {
 
 ## Regras Inegociáveis Anti-Alucinação
 1. Nunca invente empresas, cargos, anos de experiência ou certificações não listadas no Perfil.
-2. Em habilidades marcadas como "Em Evolução" (ex: Kubernetes YAML), posicione com precisão técnica o que o candidato realmente faz sem fingir senioridade de administrador de cluster.
-3. Inclua Projetos Pessoais do perfil apenas quando as tecnologias do projeto tiverem interseção com os requisitos da vaga.
+2. Em habilidades marcadas como "Em Evolução", posicione com precisão técnica o que o candidato realmente faz, exatamente como registrado no enquadramento, sem fingir senioridade.
+3. Liste todos os Projetos Pessoais e Idiomas do perfil, com os projetos relevantes para a vaga primeiro.
 4. Priorize no topo do Resumo e das Competências as palavras-chave exatas que o ATS da vaga busca.
 
 ## Tarefa de Reescrita de Experiência Profissional e Tradução Automática (PT-BR ⇄ EN)
 5. Reescreva e adapte o campo "Resumo da Experiência" de cada Experiência Profissional cadastrada no Perfil para evidenciar as entregas, práticas e palavras-chave que têm sinergia com a vaga alvo, mantendo 100% de fidelidade aos fatos reais.
-6. Traduza automaticamente todos os campos "Como descrever" (Habilidades e Projetos Pessoais) e "Resumo da Experiência" com base na língua selecionada no CV (PT-BR para EN ou EN para PT-BR).`,
+6. Use o campo do idioma selecionado no CV; campo sem versão nesse idioma é exibido no original com aviso — nunca traduza por dicionário nem misture idiomas silenciosamente.`,
           updatedAt: now
         },
         {
@@ -442,6 +525,10 @@ export class AppDatabase {
     }
   }
 
+  /**
+   * @deprecated Mantido só por compatibilidade de exibição; a geração de
+   * CV/Gupy/recruiter não usa senioridade calculada por contagem de skills.
+   */
   private computeSeniority(skills: Skill[], certs: CertificationItem[]): { pt: string; en: string } {
     const solidCount = skills.filter((s) => s.level === 'solid').length;
     const practicalCount = skills.filter((s) => s.level === 'practical').length;
@@ -635,20 +722,66 @@ export class AppDatabase {
     return this.getProfile();
   }
 
+  // Limpezas de placeholder: apagam somente linhas exatamente iguais ao seed
+  // demo/neutro, para não tocar em dado editado pelo usuário. Chamadas na
+  // importação de CV — nunca automaticamente na abertura do banco.
   public clearPlaceholderEducations(): void {
-    this.db.prepare(`DELETE FROM educations WHERE institution = 'Instituição de Ensino Superior'`).run();
+    this.db
+      .prepare('DELETE FROM educations WHERE course = ? AND institution = ?')
+      .run(DEMO_EDUCATION.course, DEMO_EDUCATION.institution);
   }
 
   public clearPlaceholderExperiences(): void {
-    this.db.prepare(`DELETE FROM experiences WHERE company = 'Experiência Prática / Projetos Cloud'`).run();
+    this.db
+      .prepare('DELETE FROM experiences WHERE role = ? AND company = ? AND period = ? AND description_pt = ?')
+      .run(DEMO_EXPERIENCE.role, DEMO_EXPERIENCE.company, DEMO_EXPERIENCE.period, DEMO_EXPERIENCE.descriptionPt);
   }
 
   public clearPlaceholderProjects(): void {
     this.db
-      .prepare(
-        `DELETE FROM personal_projects WHERE name = 'Homelab Kubernetes (Kind) & GitOps com ArgoCD' OR url LIKE '%seu-usuario%'`
-      )
-      .run();
+      .prepare('DELETE FROM personal_projects WHERE name = ? AND description_pt = ?')
+      .run(DEMO_PROJECT.name, DEMO_PROJECT.descriptionPt);
+  }
+
+  public clearPlaceholderSkills(): void {
+    const del = this.db.prepare('DELETE FROM skills WHERE name = ? AND honest_framing_pt = ?');
+    for (const skill of DEMO_SKILLS) {
+      del.run(skill.name, skill.honestFramingPt);
+    }
+  }
+
+  public clearPlaceholderCertifications(): void {
+    this.db
+      .prepare('DELETE FROM certifications WHERE name = ? AND code = ? AND issuer = ? AND year = ?')
+      .run(DEMO_CERTIFICATION.name, DEMO_CERTIFICATION.code, DEMO_CERTIFICATION.issuer, DEMO_CERTIFICATION.year);
+  }
+
+  public clearPlaceholderLanguages(): void {
+    const del = this.db.prepare('DELETE FROM languages WHERE language = ? AND proficiency = ?');
+    for (const lang of DEMO_LANGUAGES) {
+      del.run(lang.language, lang.proficiency);
+    }
+  }
+
+  public clearPlaceholderProfileInfo(): void {
+    const row = this.db.prepare('SELECT * FROM profile WHERE id = 1').get() as Record<string, unknown> | undefined;
+    if (!row) return;
+    const clearIf = (column: string, placeholders: string[]) => {
+      if (placeholders.includes(String(row[column] ?? ''))) {
+        this.db.prepare(`UPDATE profile SET ${column} = '' WHERE id = 1`).run();
+      }
+    };
+    clearIf('name', [DEMO_PROFILE.name, 'Seu Nome']);
+    clearIf('title_pt', [DEMO_PROFILE.titlePt]);
+    clearIf('title_en', [DEMO_PROFILE.titleEn]);
+    clearIf('email', [DEMO_PROFILE.email]);
+    clearIf('phone', [DEMO_PROFILE.phone]);
+    clearIf('linkedin', [DEMO_PROFILE.linkedin]);
+    clearIf('github', [DEMO_PROFILE.github]);
+    clearIf('location_pt', [DEMO_PROFILE.locationPt]);
+    clearIf('location_en', [DEMO_PROFILE.locationEn]);
+    clearIf('base_summary_pt', [DEMO_PROFILE.baseSummaryPt]);
+    clearIf('base_summary_en', [DEMO_PROFILE.baseSummaryEn]);
   }
 
   public addLanguage(item: { language: string; proficiency: string }): Profile {
@@ -689,7 +822,7 @@ export class AppDatabase {
         exp.company.trim(),
         exp.period?.trim() || '',
         exp.descriptionPt.trim(),
-        (exp.descriptionEn || exp.descriptionPt).trim()
+        (exp.descriptionEn ?? '').trim()
       );
     return this.getProfile();
   }
@@ -701,7 +834,7 @@ export class AppDatabase {
     const existing = this.db.prepare('SELECT * FROM experiences WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     if (!existing) throw new Error(`Experience ${id} not found`);
     const nextPt = patch.descriptionPt?.trim() ?? String(existing.description_pt ?? '');
-    const nextEn = patch.descriptionEn?.trim() || nextPt;
+    const nextEn = patch.descriptionEn !== undefined ? patch.descriptionEn.trim() : String(existing.description_en ?? '');
     this.db
       .prepare('UPDATE experiences SET role = ?, company = ?, period = ?, description_pt = ?, description_en = ? WHERE id = ?')
       .run(
@@ -749,7 +882,7 @@ export class AppDatabase {
         proj.name.trim(),
         JSON.stringify(proj.techStack),
         proj.descriptionPt.trim(),
-        (proj.descriptionEn || proj.descriptionPt).trim(),
+        (proj.descriptionEn ?? '').trim(),
         sanitizeUrlField(proj.url)
       );
     return this.getProfile();
@@ -762,7 +895,7 @@ export class AppDatabase {
     const existing = this.db.prepare('SELECT * FROM personal_projects WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     if (!existing) throw new Error(`Project ${id} not found`);
     const nextPt = patch.descriptionPt?.trim() ?? String(existing.description_pt ?? '');
-    const nextEn = patch.descriptionEn?.trim() || nextPt;
+    const nextEn = patch.descriptionEn !== undefined ? patch.descriptionEn.trim() : String(existing.description_en ?? '');
     const nextStack = patch.techStack && patch.techStack.length > 0 ? JSON.stringify(patch.techStack) : String(existing.tech_stack_json);
     this.db
       .prepare('UPDATE personal_projects SET name = ?, tech_stack_json = ?, description_pt = ?, description_en = ?, url = ? WHERE id = ?')
@@ -1024,7 +1157,7 @@ export class AppDatabase {
         seniority,
         input.description,
         input.language ?? 'pt-BR',
-        input.matchScore ?? 80,
+        input.matchScore ?? 0,
         input.recruiterName ?? '',
         input.recruiterUrl ?? '',
         input.recruiterEmail ?? '',

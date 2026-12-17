@@ -997,13 +997,15 @@ async function executeJobScrape(customQueryTitle) {
         customQueryTitle: queryLabel,
         seniorities: state.selectedSeniorities,
         locationFilter: state.locationFilter,
-        workModes: state.workModes
+        workModes: state.workModes,
+        datePosted: state.datePosted
       })
     });
     const data = await res.json();
     await loadBootstrap();
     const usedTitle = data.roleTitleUsed || queryLabel;
-    showToast(`Busca concluída para "${usedTitle}"! ${data.added || 0} novas vagas (${data.total} no Kanban).`);
+    const filteredNote = data.filteredOut?.total ? ` ${data.filteredOut.total} descartadas pelos filtros.` : '';
+    showToast(`Busca concluída para "${usedTitle}"! ${data.added || 0} novas vagas (${data.total} no Kanban).${filteredNote}`);
   } finally {
     btn.disabled = false;
     btn.textContent = originalText;

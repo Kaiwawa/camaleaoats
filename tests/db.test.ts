@@ -2,19 +2,66 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AppDatabase } from '../src/db.ts';
 
-test('seed initializes real bilingual DevOps profile with AWS SAA-C03, Docker, ArgoCD and YAML K8s', () => {
+test('seed is neutral by default: no author/demo skills, certifications or projects', () => {
   const db = new AppDatabase(':memory:');
   const profile = db.getProfile();
+  assert.equal(profile.name, 'Seu Nome');
+  assert.equal(profile.titlePt, '');
+  assert.equal(profile.baseSummaryPt, '');
+  assert.deepEqual(profile.skills, []);
+  assert.deepEqual(profile.certificationItems, []);
+  assert.deepEqual(profile.personalProjects, []);
+  assert.deepEqual(profile.experiences, []);
+  assert.deepEqual(profile.languages, []);
+  assert.deepEqual(profile.educations, []);
+});
+
+test('demo seed only with CAMALEAO_SEED_DEMO=1 initializes bilingual DevOps profile', () => {
+  process.env.CAMALEAO_SEED_DEMO = '1';
+  try {
+    const db = new AppDatabase(':memory:');
+    const profile = db.getProfile();
   assert.ok(profile.certifications.includes('AWS Certified Solutions Architect - Associate (SAA-C03)'));
   const docker = profile.skills.find((s) => s.name === 'Docker');
   const k8s = profile.skills.find((s) => s.name === 'Kubernetes');
   assert.equal(docker?.level, 'solid');
   assert.equal(k8s?.level, 'evolving');
   assert.match(k8s?.honestFramingPt ?? '', /YAML/i);
-  assert.match(k8s?.honestFramingEn ?? '', /YAML/i);
+    assert.match(k8s?.honestFramingEn ?? '', /YAML/i);
+    // Keywords do demo sem ferramentas vizinhas (match falso).
+    const gh = profile.skills.find((s) => s.name === 'Git & GitHub Actions');
+    assert.ok(!gh?.keywords.includes('gitlab ci'));
+    assert.ok(!k8s?.keywords.includes('eks'));
+  } finally {
+    delete process.env.CAMALEAO_SEED_DEMO;
+  }
 });
 
-test('evolving skills recalculates targetSeniority upward in PT-BR and EN', () => {
+test('clearPlaceholder* removes only exact seed rows and preserves edited data', () => {
+  process.env.CAMALEAO_SEED_DEMO = '1';
+  try {
+    const db = new AppDatabase(':memory:');
+    const docker = db.getProfile().skills.find((s) => s.name === 'Docker')!;
+    db.evolveSkill(docker.id, { honestFramingPt: 'Framing editado pelo usuário para Docker.' });
+    db.clearPlaceholderSkills();
+    db.clearPlaceholderCertifications();
+    db.clearPlaceholderLanguages();
+    db.clearPlaceholderProfileInfo();
+    const profile = db.getProfile();
+    assert.deepEqual(profile.skills.map((s) => s.name), ['Docker'], 'skill editada preservada, placeholders removidos');
+    assert.equal(profile.certificationItems.length, 0);
+    assert.equal(profile.languages.length, 0);
+    assert.equal(profile.name, '');
+    assert.equal(profile.titlePt, '');
+    assert.equal(profile.baseSummaryPt, '');
+  } finally {
+    delete process.env.CAMALEAO_SEED_DEMO;
+  }
+});
+
+test('evolving skills recalculates targetSeniority upward in PT-BR and EN (demo seed)', () => {
+  process.env.CAMALEAO_SEED_DEMO = '1';
+  try {
   const db = new AppDatabase(':memory:');
   const before = db.getProfile();
   assert.equal(before.targetSeniority, 'Júnior Avançado / Pleno');
@@ -33,6 +80,9 @@ test('evolving skills recalculates targetSeniority upward in PT-BR and EN', () =
   });
   assert.equal(after.targetSeniority, 'Pleno / Sênior Inicial');
   assert.equal(after.targetSeniorityEn, 'Mid-Level / Early Senior');
+  } finally {
+    delete process.env.CAMALEAO_SEED_DEMO;
+  }
 });
 
 test('test_upsert_job_deduplicates_and_preserves_kanban_status', () => {
@@ -61,6 +111,7 @@ test('test_upsert_job_deduplicates_and_preserves_kanban_status', () => {
   assert.equal(duplicate.status, 'em_processo');
   assert.equal(duplicate.recruiterStatus, 'aguardando_aceite');
   assert.equal(db.listJobs().length, 1);
+  assert.equal(created.matchScore, 0, 'sem análise, score não é inventado');
 });
 
 test('moving job to ruins never penalizes tech stack and moving out of ruins clears penalties', () => {
@@ -88,6 +139,8 @@ test('moving job to ruins never penalizes tech stack and moving out of ruins cle
 });
 
 test('separates certifications (without seniority level), educations, personal projects, settings and agent MDs', () => {
+  process.env.CAMALEAO_SEED_DEMO = '1';
+  try {
   const db = new AppDatabase(':memory:');
   db.addCertification({
     name: 'HashiCorp Certified: Terraform Associate',
@@ -140,5 +193,8 @@ test('separates certifications (without seniority level), educations, personal p
   const settings = db.updateSettings({ aiProvider: 'openai', apiKey: 'sk-test-123', theme: 'light' });
   assert.equal(settings.aiProvider, 'openai');
   assert.equal(settings.theme, 'light');
+  } finally {
+    delete process.env.CAMALEAO_SEED_DEMO;
+  }
 });
 
