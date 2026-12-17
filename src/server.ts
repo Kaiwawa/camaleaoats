@@ -18,9 +18,32 @@ import {
   ingestJobFromUrlOrText,
   isSafeExternalHttpUrl,
   runAutoApplication,
+  type DatePostedFilter,
   type LocationScope,
-  type ModalityOption
+  type ModalityOption,
+  type WorkModeFilter
 } from './scraper-and-applier.ts';
+
+/**
+ * Bind padrão só no loopback (não há autenticação): expor na LAN é opt-in
+ * consciente via `HOST=0.0.0.0`. No Docker, a imagem define HOST=0.0.0.0
+ * dentro do container e a porta é publicada só em 127.0.0.1 no host.
+ */
+export function resolveBindConfig(env: NodeJS.ProcessEnv = process.env): { host: string; port: number } {
+  const host = env.HOST?.trim() || '127.0.0.1';
+  const parsedPort = Number(env.PORT);
+  const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 3000;
+  return { host, port };
+}
+
+const SCRAPE_ENUMS = {
+  locationFilter: ['br', 'global'],
+  workMode: ['remoto_br', 'remoto_global', 'hibrido_br', 'hibrido_sp', 'presencial_br'],
+  seniorityFilter: ['all', 'estagio', 'junior', 'junior_pleno', 'pleno', 'senior', 'especialista'],
+  seniorities: ['estagio', 'junior', 'junior_pleno', 'pleno', 'senior', 'especialista'],
+  workModes: ['remoto', 'hibrido', 'presencial'],
+  datePosted: ['all', '24h', '3d', '7d', '30d']
+} as const;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -120,24 +143,53 @@ export function createAppServer(customDb?: AppDatabase): http.Server {
 
       if (method === 'POST' && pathname === '/api/jobs/scrape') {
         const body = await readJsonBody(req);
+
+        // Validação estrita de enums: valor inválido é 400, nunca cast cego
+        // (um locationFilter errado não pode virar busca worldwide).
+        const invalid = (field: string) =>
+          sendJson(res, 400, { error: `Invalid ${field}: expected one of ${SCRAPE_ENUMS[field as keyof typeof SCRAPE_ENUMS].join(', ')}` });
+        const enumField = <T extends string>(field: keyof typeof SCRAPE_ENUMS): T | undefined | null => {
+          const value = body[field];
+          if (value === undefined || value === null || value === '') return undefined;
+          if (typeof value !== 'string' || !(SCRAPE_ENUMS[field] as readonly string[]).includes(value)) return null;
+          return value as T;
+        };
+        const enumArrayField = <T extends string>(field: 'seniorities' | 'workModes'): T[] | undefined | null => {
+          const value = body[field];
+          if (value === undefined || value === null) return undefined;
+          if (!Array.isArray(value) || value.some((v) => typeof v !== 'string' || !(SCRAPE_ENUMS[field] as readonly string[]).includes(v))) {
+            return null;
+          }
+          return value as T[];
+        };
+
+        if (body.customQueryTitle !== undefined && typeof body.customQueryTitle !== 'string') {
+          return sendJson(res, 400, { error: 'Invalid customQueryTitle: expected string' });
+        }
         const customQueryTitle = body.customQueryTitle ? String(body.customQueryTitle).trim() : undefined;
-        const seniorityFilter = body.seniorityFilter ? (String(body.seniorityFilter) as JobSeniority | 'all') : 'all';
-        const seniorities = Array.isArray(body.seniorities) ? body.seniorities.map(String) : undefined;
-        const workMode = body.workMode
-          ? (String(body.workMode) as 'remoto_br' | 'remoto_global' | 'hibrido_sp')
-          : 'remoto_br';
-        const locationFilter = body.locationFilter ? (String(body.locationFilter) as LocationScope) : undefined;
-        const workModes = Array.isArray(body.workModes)
-          ? (body.workModes.map(String) as ModalityOption[])
-          : undefined;
+        const seniorityFilter = enumField<JobSeniority | 'all'>('seniorityFilter');
+        if (seniorityFilter === null) return invalid('seniorityFilter');
+        const seniorities = enumArrayField<string>('seniorities');
+        if (seniorities === null) return invalid('seniorities');
+        const workMode = enumField<WorkModeFilter>('workMode');
+        if (workMode === null) return invalid('workMode');
+        const locationFilter = enumField<LocationScope>('locationFilter');
+        if (locationFilter === null) return invalid('locationFilter');
+        const workModes = enumArrayField<ModalityOption>('workModes');
+        if (workModes === null) return invalid('workModes');
+        const datePosted = enumField<DatePostedFilter>('datePosted');
+        if (datePosted === null) return invalid('datePosted');
+
         db.deleteDemoJobs();
         const result = await collectRemoteDevOpsJobs(db, fetch, {
           customQueryTitle,
-          seniorityFilter,
+          seniorityFilter: seniorityFilter ?? 'all',
           seniorities,
-          workMode,
-          locationFilter,
-          workModes
+          workMode: workMode ?? 'remoto_br',
+          // Default Brasil; worldwide só com global/remoto_global explícitos.
+          locationFilter: locationFilter ?? (workMode === 'remoto_global' ? 'global' : 'br'),
+          workModes,
+          datePosted
         });
         return sendJson(res, 200, result);
       }
@@ -197,7 +249,9 @@ export function createAppServer(customDb?: AppDatabase): http.Server {
         const tailoredCv = generateHonestTailoredCv(job, profile, lang);
         const pdfBuffer = generateAtsPdfBuffer(tailoredCv, profile);
 
-        const safeName = `CV-DevOps-${job.company.replace(/[^a-zA-Z0-9_-]/g, '_')}-${lang}.pdf`;
+        // Nome neutro: o filename não pode afirmar uma área (ex.: DevOps)
+        // que o perfil não tem — claim vale também fora do conteúdo do PDF.
+        const safeName = `CV-${job.company.replace(/[^a-zA-Z0-9_-]/g, '_')}-${lang}.pdf`;
         res.writeHead(200, {
           ...BASE_SECURITY_HEADERS,
           'cache-control': 'no-store',
@@ -579,9 +633,9 @@ export function createAppServer(customDb?: AppDatabase): http.Server {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const port = Number(process.env.PORT || 3000);
+  const { host, port } = resolveBindConfig();
   const srv = createAppServer();
-  srv.listen(port, '0.0.0.0', () => {
-    console.log(`CamaleaoATS running on http://0.0.0.0:${port}`);
+  srv.listen(port, host, () => {
+    console.log(`CamaleaoATS running on http://${host}:${port}`);
   });
 }

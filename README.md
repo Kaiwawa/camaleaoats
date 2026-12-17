@@ -16,7 +16,8 @@
 - **Filtros em Menus Suspensos (Checkboxes)**:
   - **Senioridade**: `Estágio / Trainee`, `Júnior`, `Pleno`, `Sênior` e `Especialista / Staff` (padrão: `Todas` quando nenhuma selecionada).
   - **Modalidade**: `Remoto`, `Híbrido` e `Presencial` (padrão: `Todas` quando nenhuma selecionada).
-  - **Local**: `🌎 Brasil` ou `🌐 Global / LatAm`.
+  - **Local**: `🌎 Brasil` (padrão) ou `🌐 Global / LatAm`.
+- **Pós-filtros reais antes de gravar**: os filtros não são só parâmetros de busca das fontes — cada vaga coletada é conferida (senioridade detectável no título/descrição, modalidade estruturada, localização elegível a partir do Brasil e relevância do título) e só entra no Kanban se passar. Busca **Brasil** nunca chama boards worldwide; busca **Global / LatAm** rejeita vagas restritas a um país estrangeiro (ex.: *Canada only*, *USA only*). A resposta da busca traz `filteredOut` com o total descartado por motivo (título, local, modalidade, senioridade), e nenhuma vaga fictícia é injetada quando nada passa nos filtros.
 - **Confirmação na Primeira Busca**: exibe um modal de confirmação no primeiro clique em **🔄 Buscar Vagas** para revisar Senioridade, Modalidade e Local antes de iniciar o scraping.
 
 ### 2. 📋 Quadro Kanban Inteligente com Drag & Drop
@@ -73,12 +74,15 @@ A imagem oficial já compilada (com **SBOM CycloneDX** anexado via GitHub Action
 ```bash
 docker run -d \
   --name camaleao-ats \
-  -p 3000:3000 \
+  -e HOST=0.0.0.0 \
+  -p 127.0.0.1:3000:3000 \
   -v camaleao_data:/app/data \
   --security-opt no-new-privileges:true \
   --restart unless-stopped \
   ghcr.io/kaiwawa/camaleaoats:latest
 ```
+
+> 🔒 A porta é publicada **só no loopback** (`127.0.0.1:3000`): o app fica acessível em `localhost`, não na rede local. O `HOST=0.0.0.0` é o bind *dentro* do container (necessário para a porta publicada alcançar o processo). Para expor na LAN — lembrando que **não há autenticação** — troque para `-p 3000:3000` de forma consciente.
 
 > 💡 Caso prefira salvar o banco SQLite e os arquivos na pasta atual da sua máquina em vez de um volume gerenciado pelo Docker, substitua `-v camaleao_data:/app/data` por `-v $(pwd)/data:/app/data`.
 
@@ -108,6 +112,8 @@ O projeto utiliza o suporte nativo a TypeScript e SQLite (`node:sqlite`) do **No
 npm start
 ```
 
+Sem Docker, o servidor escuta por padrão em **`127.0.0.1:3000`** (só loopback). Para expor na rede local — sem autenticação, faça isso de forma consciente — use `HOST=0.0.0.0 npm start` (a porta pode ser trocada com `PORT=...`).
+
 ---
 
 ## 🧪 Testes Automatizados
@@ -122,6 +128,7 @@ npm test
 
 ## 🔒 Segurança por Design
 
+- **Bind só no loopback por padrão**: sem Docker, `127.0.0.1:3000`; no Docker, porta publicada em `127.0.0.1:3000:3000` (o `HOST=0.0.0.0` é interno ao container). Expor na LAN é opt-in (`HOST=0.0.0.0` / `-p 3000:3000`) e o app não tem autenticação.
 - **Anti-SSRF**: bloqueio de URLs apontando para `localhost`, `127.0.0.1`, redes privadas RFC1918, IPv6 local e endpoints de metadados em nuvem (`169.254.169.254`).
 - **Headers HTTP de Segurança**: `Content-Security-Policy (CSP)`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` e `Cache-Control: no-store` nas rotas de API.
 - **Proteção contra XSS e Path Traversal**: sanitização estrita de HTML e protocolos de URLs (`http`/`https`/`mailto`), validação de nomes de arquivos `.md` dos agentes e limite de payload HTTP (`5 MB`).

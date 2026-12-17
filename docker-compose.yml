@@ -3,11 +3,15 @@ services:
     build: .
     container_name: camaleao-ats
     ports:
-      - "3000:3000"
+      # Publica só no loopback do host: acessível em localhost, não na LAN.
+      # Para expor na LAN (sem autenticação!), troque por "3000:3000".
+      - "127.0.0.1:3000:3000"
     volumes:
       - ./data:/app/data
     environment:
       - PORT=3000
+      # Bind interno do container; a restrição real é a porta acima.
+      - HOST=0.0.0.0
       - CAMALEAO_DB_PATH=/app/data/camaleao.db
     security_opt:
       - no-new-privileges:true
