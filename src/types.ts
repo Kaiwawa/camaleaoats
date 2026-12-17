@@ -10,6 +10,11 @@ export interface Skill {
   name: string;
   category: string;
   level: SkillLevel;
+  /**
+   * Somente aliases evidenciados da própria skill (ex.: "k8s" para Kubernetes).
+   * Nunca ferramentas vizinhas/concorrentes (ex.: "gitlab ci" numa skill de
+   * GitHub Actions geraria match falso para quem nunca usou GitLab).
+   */
   keywords: string[];
   honestFramingPt: string;
   honestFramingEn: string;
@@ -77,6 +82,11 @@ export interface Profile {
   personalProjects: PersonalProject[];
   languages: LanguageItem[];
   experiences: ExperienceItem[];
+  /**
+   * @deprecated Calculado por contagem de skills; a geração de CV/Gupy/recruiter
+   * não usa mais estes campos. Senioridade só aparece se estiver no
+   * título/resumo escritos pelo usuário. Mantidos por compatibilidade.
+   */
   targetSeniority: string;
   targetSeniorityEn: string;
   skills: Skill[];
@@ -143,16 +153,51 @@ export interface GupyKit {
   skillsTagsToAdd: string[];
 }
 
+export interface ScoreBreakdown {
+  /** Soma dos pesos das skills do perfil que casaram (solid 1, practical 0.8, evolving 0.5). */
+  matchedWeight: number;
+  /** Denominador: requisitos detectados na vaga (skills casadas + gaps do léxico). */
+  requirementWeight: number;
+  /** Ajuste de preferência (híbrido/presencial, pesos aprendidos), fora do matchScore. */
+  preferenceAdjustment: number;
+  basis: 'requirements' | 'insufficient-data';
+}
+
+export interface JobAnalysis {
+  /** Cobertura ponderada dos requisitos detectados, 0–95. Zero match = 0. */
+  matchScore: number;
+  scoreBreakdown: ScoreBreakdown;
+  highlightedHtml: string;
+  strongMatches: string[];
+  evolvingMatches: string[];
+  missingKeywords: string[];
+  preferenceAlerts: string[];
+}
+
+export interface TailoredProject extends PersonalProject {
+  relevant: boolean;
+}
+
 export interface TailoredCv {
   language: Language;
   targetRoleTitle: string;
   summary: string;
   certifications: string[];
   educations: EducationItem[];
+  /** Todos os projetos do perfil, relevantes primeiro. */
+  projects: TailoredProject[];
+  /** Subconjunto relevante (compatibilidade com UI/scraper). */
   relevantProjects: PersonalProject[];
+  /** Todos os idiomas do perfil, já localizados. */
+  languages: LanguageItem[];
   highlights: string[];
+  /** Experiências separadas das skills. */
+  experienceEntries: { header: string; description: string }[];
+  /** Linhas de experiência (compatibilidade); não mistura skills. */
   experienceBullets: string[];
-  orderedSkills: { name: string; level: SkillLevel; framing: string }[];
+  orderedSkills: { name: string; category: string; level: SkillLevel; framing: string; matched: boolean }[];
+  matchedSkills: string[];
+  missingKeywords: string[];
   honestAdjustmentsMade: string[];
   gupyKit: GupyKit;
 }

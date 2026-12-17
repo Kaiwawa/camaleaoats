@@ -1,14 +1,47 @@
 import zlib from 'node:zlib';
-import type { ExperienceItem, Job, Language, Profile, RecruiterMessages, SkillLevel, TailoredCv } from './types.ts';
+import type {
+  ExperienceItem,
+  Job,
+  JobAnalysis,
+  Language,
+  LanguageItem,
+  PersonalProject,
+  Profile,
+  RecruiterMessages,
+  Skill,
+  SkillLevel,
+  TailoredCv,
+  TailoredProject
+} from './types.ts';
+
+/**
+ * Princípio norteador: tudo que sai no CV/Gupy/recruiter/PDF rastreia para um
+ * campo do Profile. Templates só contribuem com estrutura e conectivos,
+ * nunca com fatos (cargo, certificação, ferramenta, senioridade).
+ * Sem evidência no perfil, o texto omite — e a ausência vira
+ * missingKeywords/alerta, não claim "transferível".
+ */
 
 export const ANTI_HALLUCINATION_SYSTEM_PROMPT = `
 Você é o motor de adaptação de currículo e abordagem do CamaleãoATS.
 REGRAS RÍGIDAS E IMUTÁVEIS ANTI-ALUCINAÇÃO:
-1. É estritamente proibido inventar empresas, cargos, anos de experiência, certificações que o candidato não possui (ex: CKA, GCP Architect) ou inflar senioridade.
-2. Em Kubernetes, se o nível atual do perfil for 'evolving' (escrita de manifestos YAML, Deployments, Services, Ingress e fluxos GitOps com ArgoCD), posicione exatamente dessa forma honesta; nunca afirme anos de administração avançada de cluster em produção.
-3. Quando a vaga exigir outra Cloud (GCP, Azure, OCI) ou outra ferramenta de CI/CD (GitLab CI, Jenkins, Azure DevOps), destaque a certificação real AWS SAA-C03 e a experiência prática com Docker, GitHub Actions e ArgoCD como base arquitetural diretamente transferível e de rápida curva de aprendizado.
+1. É estritamente proibido inventar empresas, cargos, anos de experiência, certificações, ferramentas ou senioridade que não estejam no Perfil do candidato.
+2. Descreva cada habilidade exatamente no nível e no enquadramento registrados no Perfil; habilidade em evolução é descrita como está no enquadramento, sem inflar para experiência avançada.
+3. Requisito da vaga sem evidência no Perfil é um gap: omita do texto gerado e reporte como palavra-chave faltante. Nunca afirme adaptabilidade, equivalência ou experiência transferível com ferramenta não listada.
 4. Toda frase gerada para o PDF ou para o campo "Apresente-se" da Gupy deve ser 100% defensável pelo candidato em uma entrevista técnica.
 `.trim();
+
+/** Prompt anti-alucinação com a lista fechada do que o perfil permite afirmar. */
+export function buildAntiHallucinationPrompt(profile: Profile): string {
+  const certs = formatCertifications(profile);
+  const skills = profile.skills.map((s) => `${s.name} (${s.level})`);
+  return [
+    ANTI_HALLUCINATION_SYSTEM_PROMPT,
+    '',
+    `Certificações permitidas (somente estas): ${certs.length ? certs.join('; ') : 'nenhuma listada no perfil'}.`,
+    `Habilidades permitidas (somente estas, nos níveis indicados): ${skills.length ? skills.join('; ') : 'nenhuma listada no perfil'}.`
+  ].join('\n');
+}
 
 export function detectJobLanguage(text: string): Language {
   const sample = ` ${text.toLowerCase()} `;
@@ -37,79 +70,451 @@ function escapeRegex(term: string): string {
   return term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** Minúsculas + remoção de acentos: um só caminho de matching para tudo. */
+export function normalizeTerm(s: string): string {
+  return (s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * O termo aparece no texto com fronteira de palavra (não-alfanumérico
+ * adjacente)? "git" não casa "digital", "java" não casa "javascript",
+ * "automação" casa a keyword "automacao" e vice-versa.
+ */
+export function termMatches(text: string, term: string): boolean {
+  const normalizedText = normalizeTerm(text);
+  const normalizedTerm = normalizeTerm(term);
+  if (!normalizedText || !normalizedTerm) return false;
+  const startsAlnum = /[a-z0-9]/.test(normalizedTerm[0]);
+  const endsAlnum = /[a-z0-9]/.test(normalizedTerm[normalizedTerm.length - 1]);
+  const prefix = startsAlnum ? '(?<![a-z0-9])' : '';
+  const suffix = endsAlnum ? '(?![a-z0-9])' : '';
+  return new RegExp(`${prefix}${escapeRegex(normalizedTerm)}${suffix}`).test(normalizedText);
+}
+
+interface LocalizedText {
+  text: string;
+  /** True quando o campo do idioma-alvo falta (ou é cópia do outro) e o original foi exibido. */
+  untranslated: boolean;
+}
+
+/**
+ * Escolhe o campo do idioma-alvo. Se faltar ou for idêntico ao outro campo,
+ * devolve o original sinalizando untranslated — nunca "traduz" por dicionário.
+ */
+function pickLocalized(pt: string, en: string, lang: Language): LocalizedText {
+  const ptText = (pt || '').trim();
+  const enText = (en || '').trim();
+  const target = lang === 'en' ? enText : ptText;
+  const other = lang === 'en' ? ptText : enText;
+  if (!target && !other) return { text: '', untranslated: false };
+  if (!target) return { text: other, untranslated: true };
+  if (other && target === other) return { text: target, untranslated: true };
+  return { text: target, untranslated: false };
+}
+
+const LANGUAGE_NAMES: Array<{ pt: string; en: string }> = [
+  { pt: 'Português', en: 'Portuguese' },
+  { pt: 'Inglês', en: 'English' },
+  { pt: 'Espanhol', en: 'Spanish' },
+  { pt: 'Francês', en: 'French' },
+  { pt: 'Alemão', en: 'German' },
+  { pt: 'Italiano', en: 'Italian' },
+  { pt: 'Japonês', en: 'Japanese' },
+  { pt: 'Chinês', en: 'Chinese' }
+];
+
+const PROFICIENCY_PARTS: Array<{ pt: string; en: string }> = [
+  { pt: 'Nativo', en: 'Native' },
+  { pt: 'Fluente', en: 'Fluent' },
+  { pt: 'Avançado', en: 'Advanced' },
+  { pt: 'Intermediário', en: 'Intermediate' },
+  { pt: 'Básico', en: 'Basic' },
+  { pt: 'Leitura Técnica', en: 'Technical reading' },
+  { pt: 'Técnico', en: 'Technical' }
+];
+
+function localizeLanguages(languages: LanguageItem[], lang: Language): LanguageItem[] {
+  return (languages || []).map((item) => {
+    const nameEntry = LANGUAGE_NAMES.find(
+      (e) => normalizeTerm(e.pt) === normalizeTerm(item.language) || normalizeTerm(e.en) === normalizeTerm(item.language)
+    );
+    const language = nameEntry ? (lang === 'en' ? nameEntry.en : nameEntry.pt) : item.language;
+    const proficiency = (item.proficiency || '')
+      .split('/')
+      .map((part) => {
+        const trimmed = part.trim();
+        const entry = PROFICIENCY_PARTS.find(
+          (e) => normalizeTerm(e.pt) === normalizeTerm(trimmed) || normalizeTerm(e.en) === normalizeTerm(trimmed)
+        );
+        return entry ? (lang === 'en' ? entry.en : entry.pt) : trimmed;
+      })
+      .filter(Boolean)
+      .join(' / ');
+    return { ...item, language, proficiency };
+  });
+}
+
+function localizePeriod(period: string, lang: Language): string {
+  if (!period) return '';
+  return lang === 'en'
+    ? period.replace(/\b(atual|presente|momento)\b/gi, 'Present')
+    : period.replace(/\b(present|current)\b/gi, 'Atual');
+}
+
+/** Certificações reais do perfil, formatadas; lista vazia = nenhuma menção. */
+function formatCertifications(profile: Profile): string[] {
+  const items = profile.certificationItems || [];
+  if (items.length > 0) {
+    return items.map((c) => {
+      const codePart = c.code && !c.name.toUpperCase().includes(c.code.toUpperCase()) ? ` (${c.code})` : '';
+      const issuerPart = c.issuer ? ` - ${c.issuer}` : '';
+      const yearPart = c.year ? ` (${c.year})` : '';
+      return `${c.name}${codePart}${issuerPart}${yearPart}`;
+    });
+  }
+  return [...(profile.certifications || [])];
+}
+
+interface Strings {
+  adherence: (jobTitle: string, company: string, skills: string) => string;
+  experienceAlignment: (company: string, skills: string) => string;
+  gupyGreeting: (company: string, jobTitle: string) => string;
+  gupyEvidenceIntro: string;
+  certificationsLine: (certs: string) => string;
+  relevantProjectLine: (name: string, stack: string, description: string) => string;
+  languagesLine: (languages: string) => string;
+  locationLine: (location: string) => string;
+  gupyClosing: (company: string) => string;
+  adjustmentMatched: (skills: string) => string;
+  adjustmentNoMatch: string;
+  adjustmentMissing: (keywords: string) => string;
+  adjustmentExperiences: (count: number) => string;
+  adjustmentUntranslated: (count: number) => string;
+  adjustmentProjects: (total: number, relevant: number) => string;
+  recruiterGreeting: (firstName: string) => string;
+  recruiterInvite: (greeting: string, role: string, company: string, presentation: string) => string;
+  recruiterWorksAs: (title: string, stack: string) => string;
+  recruiterWorksWith: (stack: string) => string;
+  dmThanks: (firstName: string) => string;
+  dmApplied: (jobTitle: string, company: string) => string;
+  dmClosing: string;
+  emailSubject: (jobTitle: string, name: string, stack: string) => string;
+  signOff: string;
+  highlightStrong: (label: string) => string;
+  highlightEvolving: (label: string) => string;
+  hybridAlert: string;
+  companyAlert: (company: string) => string;
+  learnedFilterAlert: (term: string) => string;
+}
+
+const STRINGS: Record<Language, Strings> = {
+  'pt-BR': {
+    adherence: (jobTitle, company, skills) =>
+      `Para a vaga de ${jobTitle} na ${company}, aderência direta em ${skills}.`,
+    experienceAlignment: (company, skills) =>
+      ` — atuação alinhada aos requisitos da vaga na ${company} em ${skills}.`,
+    gupyGreeting: (company, jobTitle) =>
+      `Olá, time da ${company}! Tenho interesse na oportunidade de ${jobTitle}.`,
+    gupyEvidenceIntro: 'Evidências do meu perfil relacionadas à vaga:',
+    certificationsLine: (certs) => `Certificação(ões): ${certs}.`,
+    relevantProjectLine: (name, stack, description) =>
+      `Projeto pessoal relacionado: ${name}${stack ? ` (${stack})` : ''}${description ? ` — ${description}` : ''}`,
+    languagesLine: (languages) => `Idiomas: ${languages}.`,
+    locationLine: (location) => `Localização: ${location}.`,
+    gupyClosing: (company) => `Fico à disposição para conversar sobre como posso contribuir com o time da ${company}.`,
+    adjustmentMatched: (skills) => `Priorizou as habilidades do perfil que casam com a vaga (${skills}).`,
+    adjustmentNoMatch: 'Nenhuma habilidade do perfil casou com os requisitos detectados; o texto usa apenas título e resumo do perfil, sem inventar aderência.',
+    adjustmentMissing: (keywords) =>
+      `A vaga pede ${keywords}, sem evidência no perfil — nada foi afirmado sobre isso no CV.`,
+    adjustmentExperiences: (count) =>
+      `Experiências (${count}) mantidas como registradas no perfil; sufixo de alinhamento só onde a própria experiência cita a habilidade.`,
+    adjustmentUntranslated: (count) =>
+      `${count} campo(s) sem versão em português exibidos no original — traduza no perfil para um CV 100% em português.`,
+    adjustmentProjects: (total, relevant) =>
+      `Projetos pessoais: todos os ${total} listados, ${relevant} relevante(s) para a vaga primeiro.`,
+    recruiterGreeting: (firstName) => (firstName ? `Oi ${firstName}, tudo bem?` : 'Olá, tudo bem?'),
+    recruiterInvite: (greeting, role, company, presentation) =>
+      `${greeting} Vi a vaga de ${role} na ${company}.${presentation ? ` ${presentation}` : ''} Adoraria me conectar!`,
+    recruiterWorksAs: (title, stack) => `Atuo como ${title}${stack ? ` (${stack})` : ''}.`,
+    recruiterWorksWith: (stack) => `Atuo com ${stack}.`,
+    dmThanks: (firstName) => (firstName ? `Oi ${firstName}, obrigado por aceitar a conexão!` : 'Olá, obrigado por aceitar a conexão!'),
+    dmApplied: (jobTitle, company) =>
+      `Me candidatei à vaga de ${jobTitle} na ${company} e quis me apresentar diretamente.`,
+    dmClosing: 'Posso enviar meu CV atualizado por aqui, se fizer sentido. Obrigado pela atenção!',
+    emailSubject: (jobTitle, name, stack) =>
+      `Candidatura: ${jobTitle} — ${name}${stack ? ` (${stack})` : ''}`,
+    signOff: 'Atenciosamente,',
+    highlightStrong: (label) => `Ponto Forte no seu CV (${label})`,
+    highlightEvolving: (label) => `Em Evolução no seu CV (${label})`,
+    hybridAlert: 'Alerta: A vaga menciona modelo híbrido ou presencial.',
+    companyAlert: (company) => `Alerta: Você possui vaga(s) da empresa "${company}" na coluna Vagas Ruins.`,
+    learnedFilterAlert: (term) => `Filtro aprendido: contém condição penalizada em Vagas Ruins ("${term}").`
+  },
+  en: {
+    adherence: (jobTitle, company, skills) =>
+      `For the ${jobTitle} role at ${company}, direct match in ${skills}.`,
+    experienceAlignment: (company, skills) =>
+      ` — work aligned with ${company}'s requirements in ${skills}.`,
+    gupyGreeting: (company, jobTitle) => `Hello ${company} team! I am applying for the ${jobTitle} role.`,
+    gupyEvidenceIntro: 'Evidence from my profile related to this role:',
+    certificationsLine: (certs) => `Certification(s): ${certs}.`,
+    relevantProjectLine: (name, stack, description) =>
+      `Related personal project: ${name}${stack ? ` (${stack})` : ''}${description ? ` — ${description}` : ''}`,
+    languagesLine: (languages) => `Languages: ${languages}.`,
+    locationLine: (location) => `Location: ${location}.`,
+    gupyClosing: (company) => `I would be glad to discuss how I can contribute to the ${company} team.`,
+    adjustmentMatched: (skills) => `Prioritized the profile skills that match the job (${skills}).`,
+    adjustmentNoMatch: 'No profile skill matched the detected requirements; the text uses only the profile title and summary, without inventing a match.',
+    adjustmentMissing: (keywords) =>
+      `The job asks for ${keywords}, with no evidence in the profile — nothing was claimed about it in the CV.`,
+    adjustmentExperiences: (count) =>
+      `Experiences (${count}) kept as recorded in the profile; alignment suffix only where the experience itself mentions the skill.`,
+    adjustmentUntranslated: (count) =>
+      `${count} field(s) without an English version shown in the original — translate them in the profile for a fully English CV.`,
+    adjustmentProjects: (total, relevant) =>
+      `Personal projects: all ${total} listed, ${relevant} relevant to the job first.`,
+    recruiterGreeting: (firstName) => (firstName ? `Hi ${firstName}!` : 'Hi there!'),
+    recruiterInvite: (greeting, role, company, presentation) =>
+      `${greeting} I applied for ${role} at ${company}.${presentation ? ` ${presentation}` : ''} Would love to connect!`,
+    recruiterWorksAs: (title, stack) => `I work as a ${title}${stack ? ` (${stack})` : ''}.`,
+    recruiterWorksWith: (stack) => `I work with ${stack}.`,
+    dmThanks: (firstName) => (firstName ? `Hi ${firstName}, thanks for accepting my connection!` : 'Hi there, thanks for accepting my connection!'),
+    dmApplied: (jobTitle, company) =>
+      `I recently applied for the ${jobTitle} position at ${company} and wanted to introduce myself directly.`,
+    dmClosing: 'I would be happy to share my updated CV here if that helps. Thanks for your time!',
+    emailSubject: (jobTitle, name, stack) =>
+      `Application: ${jobTitle} — ${name}${stack ? ` (${stack})` : ''}`,
+    signOff: 'Best regards,',
+    highlightStrong: (label) => `Strong point in your CV (${label})`,
+    highlightEvolving: (label) => `Evolving in your CV (${label})`,
+    hybridAlert: 'Alert: This job mentions a hybrid or on-site model.',
+    companyAlert: (company) => `Alert: You have job(s) from "${company}" in the Bad Jobs column.`,
+    learnedFilterAlert: (term) => `Learned filter: contains a condition penalized in Bad Jobs ("${term}").`
+  }
+};
+
+/**
+ * Léxico de requisitos: só detecta gaps (denominador do score e
+ * missingKeywords), nunca gera claim. Grupos canônicos com aliases,
+ * multi-área e extensível — adicione termos aqui, não nos templates.
+ */
+export const REQUIREMENT_LEXICON: Array<{ canonical: string; category: string; aliases: string[] }> = [
+  // Linguagens
+  { canonical: 'JavaScript', category: 'Linguagens', aliases: ['javascript'] },
+  { canonical: 'TypeScript', category: 'Linguagens', aliases: ['typescript'] },
+  { canonical: 'Python', category: 'Linguagens', aliases: ['python'] },
+  { canonical: 'Java', category: 'Linguagens', aliases: ['java'] },
+  { canonical: 'Go', category: 'Linguagens', aliases: ['golang'] },
+  { canonical: 'Rust', category: 'Linguagens', aliases: ['rust'] },
+  { canonical: 'C#', category: 'Linguagens', aliases: ['c#', 'csharp'] },
+  { canonical: 'C++', category: 'Linguagens', aliases: ['c++'] },
+  { canonical: 'PHP', category: 'Linguagens', aliases: ['php'] },
+  { canonical: 'Ruby', category: 'Linguagens', aliases: ['ruby'] },
+  { canonical: 'Kotlin', category: 'Linguagens', aliases: ['kotlin'] },
+  { canonical: 'Swift', category: 'Linguagens', aliases: ['swift'] },
+  { canonical: 'Scala', category: 'Linguagens', aliases: ['scala'] },
+  { canonical: 'SQL', category: 'Dados', aliases: ['sql'] },
+  // Backend
+  { canonical: 'Node.js', category: 'Backend', aliases: ['node.js', 'nodejs', 'node'] },
+  { canonical: 'Express', category: 'Backend', aliases: ['express.js', 'expressjs', 'express'] },
+  { canonical: 'NestJS', category: 'Backend', aliases: ['nestjs', 'nest.js'] },
+  { canonical: 'Django', category: 'Backend', aliases: ['django'] },
+  { canonical: 'Flask', category: 'Backend', aliases: ['flask'] },
+  { canonical: 'FastAPI', category: 'Backend', aliases: ['fastapi'] },
+  { canonical: 'Spring', category: 'Backend', aliases: ['spring boot', 'spring'] },
+  { canonical: '.NET', category: 'Backend', aliases: ['.net', 'asp.net', 'dotnet'] },
+  { canonical: 'Laravel', category: 'Backend', aliases: ['laravel'] },
+  { canonical: 'Ruby on Rails', category: 'Backend', aliases: ['ruby on rails', 'rails'] },
+  { canonical: 'GraphQL', category: 'Backend', aliases: ['graphql'] },
+  { canonical: 'REST API', category: 'Backend', aliases: ['rest api', 'restful', 'apis rest'] },
+  { canonical: 'Microsserviços', category: 'Backend', aliases: ['microsservicos', 'microservices', 'microservicos'] },
+  // Frontend / mobile
+  { canonical: 'React', category: 'Frontend', aliases: ['react.js', 'reactjs', 'react'] },
+  { canonical: 'React Native', category: 'Mobile', aliases: ['react native'] },
+  { canonical: 'Angular', category: 'Frontend', aliases: ['angular'] },
+  { canonical: 'Vue.js', category: 'Frontend', aliases: ['vue.js', 'vuejs', 'vue'] },
+  { canonical: 'Next.js', category: 'Frontend', aliases: ['next.js', 'nextjs'] },
+  { canonical: 'Nuxt', category: 'Frontend', aliases: ['nuxt'] },
+  { canonical: 'Svelte', category: 'Frontend', aliases: ['svelte'] },
+  { canonical: 'HTML', category: 'Frontend', aliases: ['html5', 'html'] },
+  { canonical: 'CSS', category: 'Frontend', aliases: ['css3', 'css'] },
+  { canonical: 'Tailwind CSS', category: 'Frontend', aliases: ['tailwind'] },
+  { canonical: 'Flutter', category: 'Mobile', aliases: ['flutter'] },
+  { canonical: 'Android', category: 'Mobile', aliases: ['android'] },
+  { canonical: 'iOS', category: 'Mobile', aliases: ['ios'] },
+  // Dados / IA
+  { canonical: 'PostgreSQL', category: 'Dados', aliases: ['postgresql', 'postgres'] },
+  { canonical: 'MySQL', category: 'Dados', aliases: ['mysql'] },
+  { canonical: 'MongoDB', category: 'Dados', aliases: ['mongodb', 'mongo'] },
+  { canonical: 'Redis', category: 'Dados', aliases: ['redis'] },
+  { canonical: 'Elasticsearch', category: 'Dados', aliases: ['elasticsearch', 'elastic search'] },
+  { canonical: 'Kafka', category: 'Dados', aliases: ['kafka'] },
+  { canonical: 'RabbitMQ', category: 'Dados', aliases: ['rabbitmq'] },
+  { canonical: 'Apache Spark', category: 'Dados', aliases: ['apache spark', 'pyspark', 'spark'] },
+  { canonical: 'Airflow', category: 'Dados', aliases: ['airflow'] },
+  { canonical: 'dbt', category: 'Dados', aliases: ['dbt'] },
+  { canonical: 'Snowflake', category: 'Dados', aliases: ['snowflake'] },
+  { canonical: 'BigQuery', category: 'Dados', aliases: ['bigquery'] },
+  { canonical: 'Pandas', category: 'Dados', aliases: ['pandas'] },
+  { canonical: 'TensorFlow', category: 'IA', aliases: ['tensorflow'] },
+  { canonical: 'PyTorch', category: 'IA', aliases: ['pytorch'] },
+  { canonical: 'scikit-learn', category: 'IA', aliases: ['scikit-learn', 'sklearn'] },
+  { canonical: 'Machine Learning', category: 'IA', aliases: ['machine learning', 'aprendizado de maquina'] },
+  { canonical: 'LLM', category: 'IA', aliases: ['llm', 'llms', 'large language model', 'large language models'] },
+  { canonical: 'Power BI', category: 'Dados', aliases: ['power bi', 'powerbi'] },
+  // Cloud / DevOps
+  { canonical: 'AWS', category: 'Cloud', aliases: ['aws', 'amazon web services'] },
+  // Código de certificação é requisito próprio: sem evidência no perfil vira
+  // gap (denominador do score), nunca claim. Com a cert no perfil, a
+  // evidência (nome/código) suprime o gap.
+  { canonical: 'SAA-C03', category: 'Certificações', aliases: ['saa-c03'] },
+  { canonical: 'GCP', category: 'Cloud', aliases: ['gcp', 'google cloud'] },
+  { canonical: 'Azure', category: 'Cloud', aliases: ['microsoft azure', 'azure'] },
+  { canonical: 'OCI', category: 'Cloud', aliases: ['oci', 'oracle cloud'] },
+  { canonical: 'Docker', category: 'DevOps', aliases: ['docker'] },
+  { canonical: 'Kubernetes', category: 'DevOps', aliases: ['kubernetes', 'k8s'] },
+  { canonical: 'Terraform', category: 'DevOps', aliases: ['terraform'] },
+  { canonical: 'Ansible', category: 'DevOps', aliases: ['ansible'] },
+  { canonical: 'ArgoCD', category: 'DevOps', aliases: ['argocd', 'argo cd'] },
+  { canonical: 'GitHub Actions', category: 'DevOps', aliases: ['github actions'] },
+  { canonical: 'GitLab CI', category: 'DevOps', aliases: ['gitlab ci', 'gitlab-ci', 'gitlab'] },
+  { canonical: 'Jenkins', category: 'DevOps', aliases: ['jenkins'] },
+  { canonical: 'Azure DevOps', category: 'DevOps', aliases: ['azure devops'] },
+  { canonical: 'Helm', category: 'DevOps', aliases: ['helm'] },
+  { canonical: 'Prometheus', category: 'DevOps', aliases: ['prometheus'] },
+  { canonical: 'Grafana', category: 'DevOps', aliases: ['grafana'] },
+  { canonical: 'Linux', category: 'DevOps', aliases: ['linux'] },
+  { canonical: 'CI/CD', category: 'DevOps', aliases: ['ci/cd', 'cicd'] },
+  { canonical: 'Git', category: 'Ferramentas', aliases: ['git'] },
+  // QA / produto / outros
+  { canonical: 'Selenium', category: 'QA', aliases: ['selenium'] },
+  { canonical: 'Cypress', category: 'QA', aliases: ['cypress'] },
+  { canonical: 'Playwright', category: 'QA', aliases: ['playwright'] },
+  { canonical: 'Jest', category: 'QA', aliases: ['jest'] },
+  { canonical: 'Pytest', category: 'QA', aliases: ['pytest'] },
+  { canonical: 'Figma', category: 'Produto', aliases: ['figma'] },
+  { canonical: 'Jira', category: 'Produto', aliases: ['jira'] },
+  { canonical: 'Salesforce', category: 'Produto', aliases: ['salesforce'] },
+  { canonical: 'SAP', category: 'Produto', aliases: ['sap'] }
+];
+
+const SKILL_WEIGHT: Record<SkillLevel, number> = { solid: 1, practical: 0.8, evolving: 0.5 };
+
+function skillTerms(skill: Skill): string[] {
+  return [skill.name, ...(skill.keywords || [])].filter(Boolean);
+}
+
+function skillMatchesText(skill: Skill, text: string): boolean {
+  return skillTerms(skill).some((term) => termMatches(text, term));
+}
+
+/** Termos evidenciados no perfil: skills, stack de projetos, certificações. */
+function profileEvidenceText(profile: Profile): string {
+  const parts: string[] = [];
+  for (const skill of profile.skills || []) parts.push(...skillTerms(skill));
+  for (const proj of profile.personalProjects || []) parts.push(...(proj.techStack || []));
+  for (const cert of profile.certificationItems || []) parts.push(cert.name, cert.code);
+  parts.push(...(profile.certifications || []));
+  return parts.filter(Boolean).join(' | ');
+}
+
+/** Regex de highlight tolerante a acentos sobre o texto original (escapado). */
+function accentInsensitivePattern(term: string): string {
+  const classes: Record<string, string> = {
+    a: '[aáàâãä]', e: '[eéèêë]', i: '[iíìîï]', o: '[oóòôõö]', u: '[uúùûü]', c: '[cç]', n: '[nñ]'
+  };
+  return normalizeTerm(term)
+    .split('')
+    .map((ch) => classes[ch] ?? escapeRegex(ch))
+    .join('');
+}
+
 export function analyzeAndHighlightJob(
   job: Pick<Job, 'title' | 'company' | 'location' | 'description'>,
   profile: Profile,
   weights: Record<string, number> = {}
-): {
-  matchScore: number;
-  highlightedHtml: string;
-  strongMatches: string[];
-  evolvingMatches: string[];
-  missingKeywords: string[];
-  preferenceAlerts: string[];
-} {
-  const fullLower = `${job.title} ${job.location} ${job.description}`.toLowerCase();
-  const strongMatches: string[] = [];
-  const evolvingMatches: string[] = [];
+): JobAnalysis {
+  const jobText = `${job.title} ${job.location || ''} ${job.description}`;
+  const lang = detectJobLanguage(`${job.title} ${job.description}`);
+  const strings = STRINGS[lang];
 
-  const strongKeywordMap = new Map<string, string>();
-  const evolvingKeywordMap = new Map<string, string>();
+  const matchedSkills = (profile.skills || []).filter((skill) => skillMatchesText(skill, jobText));
+  const strongMatches = matchedSkills.filter((s) => s.level !== 'evolving').map((s) => s.name);
+  const evolvingMatches = matchedSkills.filter((s) => s.level === 'evolving').map((s) => s.name);
 
-  for (const skill of profile.skills) {
-    const isStrong = skill.level === 'solid' || skill.level === 'practical';
-    let matchedThisSkill = false;
+  // Gaps: termos do léxico presentes na vaga e ausentes de qualquer evidência
+  // do perfil. Termo sem skill não é match nem "transferível": é gap.
+  const evidence = profileEvidenceText(profile);
+  const normalizedJob = normalizeTerm(jobText);
+  const missingWithPos: Array<{ canonical: string; pos: number }> = [];
+  for (const entry of REQUIREMENT_LEXICON) {
+    const presentAlias = entry.aliases.find((alias) => termMatches(jobText, alias));
+    if (!presentAlias) continue;
+    const evidenced = entry.aliases.some((alias) => termMatches(evidence, alias));
+    if (evidenced) continue;
+    missingWithPos.push({ canonical: entry.canonical, pos: normalizedJob.indexOf(normalizeTerm(presentAlias)) });
+  }
+  missingWithPos.sort((a, b) => a.pos - b.pos);
+  const missingKeywords = missingWithPos.map((m) => m.canonical);
 
-    for (const kw of skill.keywords) {
-      const kwLower = kw.toLowerCase();
-      if (isStrong) {
-        strongKeywordMap.set(kwLower, skill.name);
-      } else {
-        evolvingKeywordMap.set(kwLower, skill.name);
+  // Score honesto: cobertura ponderada dos requisitos detectados.
+  // Sem base fixa, sem bônus de remoto; teto 95; zero match = 0.
+  const matchedWeight = matchedSkills.reduce((sum, s) => sum + SKILL_WEIGHT[s.level], 0);
+  const requirementWeight = matchedSkills.length + missingKeywords.length;
+  const matchScore =
+    requirementWeight === 0 ? 0 : Math.min(95, Math.round((100 * matchedWeight) / requirementWeight));
+
+  // Preferências (modelo de trabalho, pesos aprendidos) fora do matchScore.
+  const preferenceAlerts: string[] = [];
+  let preferenceAdjustment = 0;
+  if (/h[íi]brido|presencial|on-site|onsite|hybrid/i.test(jobText)) {
+    preferenceAdjustment -= 15;
+    preferenceAlerts.push(strings.hybridAlert);
+  }
+  for (const [term, w] of Object.entries(weights)) {
+    if (term.startsWith('company:')) {
+      const compToken = term.slice('company:'.length);
+      if (compToken && normalizeTerm(job.company).includes(normalizeTerm(compToken)) && w < 0) {
+        preferenceAdjustment += Math.max(-15, w);
+        preferenceAlerts.push(strings.companyAlert(job.company));
       }
-      const rx = new RegExp(`(^|[^a-zA-Z0-9])${escapeRegex(kwLower)}([^a-zA-Z0-9]|$)`, 'i');
-      if (rx.test(fullLower)) {
-        matchedThisSkill = true;
-      }
-    }
-
-    if (matchedThisSkill) {
-      if (isStrong) {
-        if (!strongMatches.includes(skill.name)) strongMatches.push(skill.name);
-      } else {
-        if (!evolvingMatches.includes(skill.name)) evolvingMatches.push(skill.name);
-      }
+    } else if (termMatches(jobText, term)) {
+      preferenceAdjustment += Math.max(-15, Math.min(15, w));
+      if (w < 0) preferenceAlerts.push(strings.learnedFilterAlert(term));
     }
   }
+  preferenceAdjustment = Math.max(-15, Math.min(15, preferenceAdjustment));
 
-  const transferableTerms = ['gcp', 'google cloud', 'azure', 'oci', 'oracle cloud', 'gitlab ci', 'jenkins', 'azure devops', 'helm', 'prometheus'];
-  for (const t of transferableTerms) {
-    evolvingKeywordMap.set(t, `Transferível (${t.toUpperCase()})`);
-    const rx = new RegExp(`(^|[^a-zA-Z0-9])${escapeRegex(t)}([^a-zA-Z0-9]|$)`, 'i');
-    if (rx.test(fullLower) && !evolvingMatches.includes(t.toUpperCase())) {
-      evolvingMatches.push(t.toUpperCase());
+  // Highlight somente de skills reais do perfil (forte vence em evolução).
+  const keywordMap = new Map<string, { cls: 'match-strong' | 'match-evolving'; label: string }>();
+  for (const skill of profile.skills || []) {
+    const cls = skill.level === 'evolving' ? 'match-evolving' : 'match-strong';
+    for (const term of skillTerms(skill)) {
+      const key = normalizeTerm(term);
+      if (key.length < 2) continue;
+      const existing = keywordMap.get(key);
+      if (!existing || (existing.cls === 'match-evolving' && cls === 'match-strong')) {
+        keywordMap.set(key, { cls, label: skill.name });
+      }
     }
   }
 
   let highlightedHtml = escapeHtml(job.description);
-
-  const allKeywords = [
-    ...Array.from(strongKeywordMap.keys()).map((k) => ({ kw: k, cls: 'match-strong', label: strongKeywordMap.get(k)! })),
-    ...Array.from(evolvingKeywordMap.keys()).map((k) => ({ kw: k, cls: 'match-evolving', label: evolvingKeywordMap.get(k)! }))
-  ].sort((a, b) => b.kw.length - a.kw.length);
-
   const placeholders: { token: string; html: string }[] = [];
   let tokenIdx = 0;
-
-  for (const item of allKeywords) {
-    if (item.kw.length < 3) continue;
-    const rx = new RegExp(`(^|[^a-zA-Z0-9_])(${escapeRegex(item.kw)})(?=[^a-zA-Z0-9_]|$)`, 'gi');
+  const sortedKeywords = Array.from(keywordMap.entries()).sort((a, b) => b[0].length - a[0].length);
+  for (const [kw, item] of sortedKeywords) {
+    const rx = new RegExp(
+      `(^|[^a-zA-Z0-9_&à-ÿÀ-Ÿ])(${accentInsensitivePattern(kw)})(?=[^a-zA-Z0-9_à-ÿÀ-Ÿ]|$)`,
+      'gi'
+    );
     highlightedHtml = highlightedHtml.replace(rx, (_full, prefix: string, matchedText: string) => {
       const token = `__CAMALEAO_MARK_${tokenIdx++}__`;
-      const badgeTitle =
-        item.cls === 'match-strong'
-          ? `Ponto Forte no seu CV (${item.label})`
-          : `Em Evolução / Base Transferível (${item.label})`;
+      const badgeTitle = item.cls === 'match-strong' ? strings.highlightStrong(item.label) : strings.highlightEvolving(item.label);
       placeholders.push({
         token,
         html: `<mark class="${item.cls}" title="${escapeHtml(badgeTitle)}">${matchedText}</mark>`
@@ -117,51 +522,19 @@ export function analyzeAndHighlightJob(
       return `${prefix}${token}`;
     });
   }
-
   for (const p of placeholders) {
     highlightedHtml = highlightedHtml.replace(p.token, p.html);
   }
-
   highlightedHtml = highlightedHtml.replace(/\n/g, '<br/>');
 
-  let score = 55 + strongMatches.length * 10 + evolvingMatches.length * 4;
-  if (/remoto|remote|home office|anywhere/i.test(`${job.title} ${job.location} ${job.description}`)) {
-    score += 8;
-  }
-
-  const preferenceAlerts: string[] = [];
-  if (/h[íi]brido|presencial|on-site|onsite/i.test(`${job.title} ${job.location} ${job.description}`)) {
-    score -= 25;
-    preferenceAlerts.push('Alerta: A vaga menciona modelo híbrido ou presencial.');
-  }
-
-  for (const [term, w] of Object.entries(weights)) {
-    if (term.startsWith('company:')) {
-      const compToken = term.slice('company:'.length);
-      if (compToken && job.company.toLowerCase().includes(compToken) && w < 0) {
-        score += Math.max(-20, w);
-        preferenceAlerts.push(`Alerta: Você possui vaga(s) da empresa "${job.company}" na coluna Vagas Ruins.`);
-      }
-    } else if (fullLower.includes(term)) {
-      score += Math.max(-20, Math.min(15, w));
-      if (w < 0) {
-        preferenceAlerts.push(`Filtro aprendido: contém condição penalizada em Vagas Ruins ("${term}").`);
-      }
-    }
-  }
-
-  score = Math.max(15, Math.min(98, Math.round(score)));
-
-  const commonDevOpsTerms = ['Docker', 'AWS', 'Kubernetes', 'Terraform', 'Ansible', 'ArgoCD', 'GitHub Actions', 'Grafana'];
-  const missingKeywords = commonDevOpsTerms.filter(
-    (t) =>
-      new RegExp(escapeRegex(t), 'i').test(fullLower) &&
-      !strongMatches.some((m) => m.toLowerCase().includes(t.toLowerCase())) &&
-      !evolvingMatches.some((m) => m.toLowerCase().includes(t.toLowerCase()))
-  );
-
   return {
-    matchScore: score,
+    matchScore,
+    scoreBreakdown: {
+      matchedWeight: Math.round(matchedWeight * 100) / 100,
+      requirementWeight,
+      preferenceAdjustment,
+      basis: requirementWeight === 0 ? 'insufficient-data' : 'requirements'
+    },
     highlightedHtml,
     strongMatches,
     evolvingMatches,
@@ -170,6 +543,13 @@ export function analyzeAndHighlightJob(
   };
 }
 
+/**
+ * @deprecated Dicionário de frases mantido só por compatibilidade com o
+ * servidor (que ainda sintetiza o campo do outro idioma ao salvar).
+ * A geração de CV/Gupy/recruiter e a importação NÃO usam mais esta função:
+ * campo sem tradução é exibido no original, com aviso (pickLocalized).
+ * Follow-up: servidor parar de sintetizar o outro idioma ao salvar.
+ */
 export function translateCvText(text: string, targetLang: Language): string {
   const raw = (text || '').trim();
   if (!raw) return '';
@@ -263,37 +643,49 @@ export function translateCvText(text: string, targetLang: Language): string {
   return out;
 }
 
+interface RewrittenExperience {
+  text: string;
+  untranslated: boolean;
+}
+
+/**
+ * Alinhamento só com evidência naquela experiência: a skill precisa ser
+ * citada (nome ou keyword inteira) no cargo/descrição dela. Sem evidência,
+ * devolve só a descrição localizada, sem sufixo — nada de fallback.
+ */
+function rewriteExperienceInternal(
+  exp: ExperienceItem,
+  job: Pick<Job, 'title' | 'company' | 'description'>,
+  alignedCandidates: Array<{ label: string; terms: string[] }>,
+  targetLang: Language
+): RewrittenExperience {
+  const base = pickLocalized(exp.descriptionPt, exp.descriptionEn, targetLang);
+  if (!base.text) return { text: '', untranslated: base.untranslated };
+  const expText = `${exp.role} ${exp.descriptionPt} ${exp.descriptionEn}`;
+  const aligned = alignedCandidates
+    .filter((candidate) => candidate.terms.some((term) => termMatches(expText, term)))
+    .map((candidate) => candidate.label)
+    .slice(0, 3);
+  const cleanBase = base.text.replace(/\.+\s*$/, '');
+  if (aligned.length === 0) return { text: `${cleanBase}.`, untranslated: base.untranslated };
+  return {
+    text: `${cleanBase}${STRINGS[targetLang].experienceAlignment(job.company, aligned.join(', '))}`,
+    untranslated: base.untranslated
+  };
+}
+
 export function rewriteExperienceSummaryForJob(
   exp: ExperienceItem,
   job: Pick<Job, 'title' | 'company' | 'description'>,
   matchedKeywords: string[],
   targetLang: Language
 ): string {
-  const baseSource =
-    targetLang === 'en'
-      ? exp.descriptionEn && exp.descriptionEn !== exp.descriptionPt
-        ? exp.descriptionEn
-        : exp.descriptionPt || exp.descriptionEn
-      : exp.descriptionPt || exp.descriptionEn;
-
-  const translatedBase = translateCvText(baseSource, targetLang).replace(/\.+\s*$/, '');
-  const expLower = `${exp.role} ${exp.descriptionPt} ${exp.descriptionEn}`.toLowerCase();
-  const alignedKeywords = matchedKeywords.filter((kw) => expLower.includes(kw.toLowerCase().split(' ')[0]));
-  const focusKeywords = alignedKeywords.length > 0 ? alignedKeywords.slice(0, 4) : matchedKeywords.slice(0, 3);
-
-  if (targetLang === 'en') {
-    const alignSuffix =
-      focusKeywords.length > 0
-        ? ` — directly aligned with ${job.company}'s requirements in ${focusKeywords.join(', ')}.`
-        : '.';
-    return `${translatedBase}${alignSuffix}`;
-  }
-
-  const alignSuffixPt =
-    focusKeywords.length > 0
-      ? ` — atuação diretamente alinhada aos requisitos da vaga na ${job.company} (${focusKeywords.join(', ')}).`
-      : '.';
-  return `${translatedBase}${alignSuffixPt}`;
+  return rewriteExperienceInternal(
+    exp,
+    job,
+    matchedKeywords.map((kw) => ({ label: kw, terms: [kw] })),
+    targetLang
+  ).text;
 }
 
 export function generateHonestTailoredCv(
@@ -302,214 +694,180 @@ export function generateHonestTailoredCv(
   lang?: Language
 ): TailoredCv {
   const targetLang: Language = lang ?? detectJobLanguage(`${job.title} ${job.description}`);
+  const strings = STRINGS[targetLang];
   const analysis = analyzeAndHighlightJob(
-    { title: job.title, company: job.company, location: 'Remoto', description: job.description },
+    { title: job.title, company: job.company, location: '', description: job.description },
     profile
   );
-  const descLower = `${job.title} ${job.description}`.toLowerCase();
+  const jobText = `${job.title} ${job.description}`;
+  let untranslatedCount = 0;
+  const track = (localized: LocalizedText): string => {
+    if (localized.untranslated) untranslatedCount++;
+    return localized.text;
+  };
 
-  const scoredSkills = profile.skills.map((skill) => {
-    const isMatched = skill.keywords.some((kw) => descLower.includes(kw.toLowerCase()));
-    const levelWeight = skill.level === 'solid' ? 30 : skill.level === 'practical' ? 20 : 10;
-    const matchWeight = isMatched ? 50 : 0;
+  const title = track(pickLocalized(profile.titlePt, profile.titleEn, targetLang));
+  const baseSummary = track(pickLocalized(profile.baseSummaryPt, profile.baseSummaryEn, targetLang));
+  const location = pickLocalized(profile.locationPt, profile.locationEn, targetLang).text;
+  const certifications = formatCertifications(profile);
+  const languages = localizeLanguages(profile.languages || [], targetLang);
+
+  // Skills: casadas primeiro (nível desc), depois as demais (nível desc).
+  const levelRank: Record<SkillLevel, number> = { solid: 3, practical: 2, evolving: 1 };
+  const scoredSkills = (profile.skills || []).map((skill, index) => ({
+    skill,
+    index,
+    matched: skillMatchesText(skill, jobText)
+  }));
+  scoredSkills.sort(
+    (a, b) =>
+      Number(b.matched) - Number(a.matched) ||
+      levelRank[b.skill.level] - levelRank[a.skill.level] ||
+      a.index - b.index
+  );
+  const matchedSkillObjects = scoredSkills.filter((s) => s.matched).map((s) => s.skill);
+  const matchedSkills = matchedSkillObjects.map((s) => s.name);
+
+  const orderedSkills = scoredSkills.map(({ skill, matched }) => ({
+    name: skill.name,
+    category: skill.category,
+    level: skill.level,
+    framing: track(pickLocalized(skill.honestFramingPt, skill.honestFramingEn, targetLang)),
+    matched
+  }));
+
+  const highlights = orderedSkills
+    .filter((s) => s.matched)
+    .slice(0, 5)
+    .map((s) => (s.framing ? `${s.name}: ${s.framing}` : s.name));
+
+  // Resumo = baseSummary localizado (+ 1 frase de aderência se houver match).
+  // Sem baseSummary, compõe só de fatos: título + aderência. Sem fallback de stack.
+  const adherenceSentence = matchedSkills.length
+    ? strings.adherence(job.title, job.company, matchedSkills.slice(0, 5).join(', '))
+    : '';
+  const summaryParts: string[] = [];
+  if (baseSummary) summaryParts.push(baseSummary);
+  else if (title) summaryParts.push(title.endsWith('.') ? title : `${title}.`);
+  if (adherenceSentence) summaryParts.push(adherenceSentence);
+  const summary = summaryParts.join(' ');
+
+  // Experiências separadas das skills.
+  const alignedCandidates = matchedSkillObjects.map((skill) => ({ label: skill.name, terms: skillTerms(skill) }));
+  const experienceEntries = (profile.experiences || []).map((exp) => {
+    const period = localizePeriod(exp.period || '', targetLang);
+    const header = [exp.role, exp.company, period ? `(${period})` : ''].filter(Boolean).join(' — ');
+    const rewritten = rewriteExperienceInternal(exp, job, alignedCandidates, targetLang);
+    if (rewritten.untranslated) untranslatedCount++;
+    return { header, description: rewritten.text };
+  });
+  const experienceBullets = experienceEntries.map((entry) =>
+    entry.header && entry.description
+      ? `${entry.header}: ${entry.description}`
+      : entry.header || entry.description
+  );
+
+  // Projetos: todos, relevantes primeiro, URL preservada, descrição localizada.
+  const projects: TailoredProject[] = (profile.personalProjects || []).map((proj) => {
+    const relevant =
+      (proj.techStack || []).some((tech) => termMatches(jobText, tech)) ||
+      matchedSkillObjects.some((skill) =>
+        skillTerms(skill).some((term) =>
+          termMatches(`${proj.name} ${proj.descriptionPt} ${proj.descriptionEn}`, term)
+        )
+      );
+    const description = track(pickLocalized(proj.descriptionPt, proj.descriptionEn, targetLang));
     return {
-      skill,
-      isMatched,
-      priority: matchWeight + levelWeight
+      ...proj,
+      descriptionPt: targetLang === 'pt-BR' ? description : proj.descriptionPt,
+      descriptionEn: targetLang === 'en' ? description : proj.descriptionEn,
+      relevant
     };
   });
+  projects.sort((a, b) => Number(b.relevant) - Number(a.relevant));
+  const relevantProjects: PersonalProject[] = projects
+    .filter((p) => p.relevant)
+    .map(({ relevant: _relevant, ...proj }) => proj);
 
-  scoredSkills.sort((a, b) => b.priority - a.priority);
+  // Gupy: estrutura única, fatos só do perfil.
+  const gupyParts: string[] = [strings.gupyGreeting(job.company, job.title)];
+  const presentationParts: string[] = [];
+  if (title) presentationParts.push(title.endsWith('.') ? title : `${title}.`);
+  if (baseSummary) presentationParts.push(baseSummary);
+  else if (adherenceSentence) presentationParts.push(adherenceSentence);
+  if (presentationParts.length) gupyParts.push(presentationParts.join(' '));
 
-  const orderedSkills = scoredSkills.map(({ skill }) => {
-    const rawFraming =
-      targetLang === 'en'
-        ? skill.honestFramingEn && skill.honestFramingEn !== skill.honestFramingPt
-          ? skill.honestFramingEn
-          : skill.honestFramingPt || skill.honestFramingEn
-        : skill.honestFramingPt || skill.honestFramingEn;
-    return {
-      name: skill.name,
-      level: skill.level,
-      framing: translateCvText(rawFraming, targetLang)
-    };
-  });
-
-  const relevantProjects = (profile.personalProjects || [])
-    .filter((proj) => proj.techStack.some((tech) => descLower.includes(tech.toLowerCase())))
-    .map((proj) => {
-      const sourceDesc =
-        targetLang === 'en'
-          ? proj.descriptionEn && proj.descriptionEn !== proj.descriptionPt
-            ? proj.descriptionEn
-            : proj.descriptionPt || proj.descriptionEn
-          : proj.descriptionPt || proj.descriptionEn;
-      const translated = translateCvText(sourceDesc, targetLang);
-      return {
-        ...proj,
-        descriptionPt: targetLang === 'pt-BR' ? translated : proj.descriptionPt,
-        descriptionEn: targetLang === 'en' ? translated : proj.descriptionEn
-      };
-    });
-
-  const asksOtherCloud = /\b(gcp|google cloud|azure|oci|oracle cloud)\b/i.test(descLower);
-  const asksOtherCiCd = /\b(gitlab|jenkins|azure devops|bitbucket pipelines|circleci)\b/i.test(descLower);
+  const evidenceLines = orderedSkills
+    .filter((s) => s.matched)
+    .slice(0, 3)
+    .map((s) => (s.framing ? `- ${s.name}: ${s.framing}` : `- ${s.name}`));
+  if (evidenceLines.length) {
+    gupyParts.push([strings.gupyEvidenceIntro, ...evidenceLines].join('\n'));
+  }
+  if (certifications.length) {
+    gupyParts.push(strings.certificationsLine(certifications.join('; ')));
+  }
+  const firstRelevantProject = projects.find((p) => p.relevant);
+  if (firstRelevantProject) {
+    const projDesc =
+      targetLang === 'en' ? firstRelevantProject.descriptionEn : firstRelevantProject.descriptionPt;
+    gupyParts.push(
+      strings.relevantProjectLine(
+        firstRelevantProject.name,
+        (firstRelevantProject.techStack || []).join(', '),
+        projDesc
+      )
+    );
+  }
+  const closingFacts: string[] = [];
+  if (languages.length) {
+    closingFacts.push(
+      strings.languagesLine(
+        languages.map((l) => (l.proficiency ? `${l.language} (${l.proficiency})` : l.language)).join(', ')
+      )
+    );
+  }
+  if (location) closingFacts.push(strings.locationLine(location));
+  closingFacts.push(strings.gupyClosing(job.company));
+  gupyParts.push(closingFacts.join(' '));
 
   const honestAdjustmentsMade: string[] = [];
-  const experienceBullets: string[] = [];
-  const allMatchedKeywords = [...analysis.strongMatches, ...analysis.evolvingMatches];
-
-  if (targetLang === 'en') {
-    const topMatchedNames = analysis.strongMatches.length
-      ? analysis.strongMatches.join(', ')
-      : 'AWS (SAA-C03), Docker, GitHub Actions, and ArgoCD';
-
-    const summary = `DevOps / SRE Engineer (${profile.targetSeniorityEn}) certified in AWS Solutions Architect Associate (SAA-C03), with strong hands-on focus on ${topMatchedNames}. Proven experience in Docker containerization, CI/CD automation with GitHub Actions, GitOps deployments with ArgoCD, and authoring Kubernetes YAML manifests. Fast learner with high adaptability across cloud platforms and infrastructure tooling.`;
-
-    for (const exp of profile.experiences || []) {
-      const periodEn = translateCvText(exp.period || '', 'en');
-      const header = [exp.role, exp.company, periodEn ? `(${periodEn})` : ''].filter(Boolean).join(' — ');
-      const rewrittenSummary = rewriteExperienceSummaryForJob(exp, job, allMatchedKeywords, 'en');
-      experienceBullets.push(`${header}: ${rewrittenSummary}`);
-    }
-
-    if ((profile.experiences || []).length > 0) {
-      honestAdjustmentsMade.push(
-        `Rewrote and translated (${profile.experiences.length}) Professional Experience summary(ies) into English aligned with ${job.company}'s stack.`
-      );
-    }
-
-    for (const item of orderedSkills) {
-      experienceBullets.push(`${item.name}: ${item.framing}`);
-    }
-
-    if (asksOtherCloud) {
-      experienceBullets.push(
-        'Multi-Cloud Adaptability: Solid cloud architecture foundation validated by AWS SAA-C03 (IAM, networking, compute, storage, HA), enabling rapid transition to GCP, Azure, or OCI environments.'
-      );
-      honestAdjustmentsMade.push(
-        'Positioned AWS SAA-C03 architectural concepts as directly transferable to the cloud provider requested by the job (without claiming fake years in that cloud).'
-      );
-    }
-
-    if (asksOtherCiCd) {
-      experienceBullets.push(
-        'CI/CD Platform Agnosticism: Practical experience designing automated build, test, and deployment pipelines in GitHub Actions and ArgoCD, easily transferable to GitLab CI, Jenkins, or Azure DevOps.'
-      );
-    }
-
-    honestAdjustmentsMade.push(
-      `Highlighted top matched ATS keywords (${topMatchedNames}) in the summary and skill ordering.`
-    );
-    honestAdjustmentsMade.push(
-      'Framed Kubernetes strictly within your real expertise without inventing senior cluster admin claims.'
-    );
-
-    const k8sSkillEn = orderedSkills.find((s) => s.name === 'Kubernetes');
-    const k8sTextEn = k8sSkillEn
-      ? k8sSkillEn.framing
-      : 'Authoring and maintaining Kubernetes YAML manifests integrated with Docker and ArgoCD pipelines.';
-
-    const gupyApresentese = [
-      `Hello ${job.company} team! I am applying for the ${job.title} role.`,
-      `I work in DevOps with a strong foundation in Docker containerization, CI/CD automation (Git, GitHub Actions), and GitOps continuous delivery using ArgoCD, combined with the AWS Certified Solutions Architect – Associate (SAA-C03) certification.`,
-      `In Kubernetes: ${k8sTextEn} I also bring practical familiarity with Terraform, Ansible, and Grafana observability.`,
-      `One of my biggest strengths is my steep learning curve and adaptability across different cloud providers and DevOps stacks. I am excited to contribute to ${job.company}'s remote infrastructure and reliability goals!`
-    ].join('\n\n');
-
-    return {
-      language: 'en',
-      targetRoleTitle: `${job.title} — ${profile.titleEn}`,
-      summary,
-      certifications: profile.certifications,
-      educations: profile.educations || [],
-      relevantProjects,
-      highlights: orderedSkills.slice(0, 5).map((s) => `${s.name}: ${s.framing}`),
-      experienceBullets,
-      orderedSkills,
-      honestAdjustmentsMade,
-      gupyKit: {
-        apresenteseText: gupyApresentese,
-        profileSummaryToUpdate: summary,
-        experienceBlocksToUpdate: experienceBullets.slice(0, 5),
-        skillsTagsToAdd: profile.skills.map((s) => s.name)
-      }
-    };
+  if (matchedSkills.length) honestAdjustmentsMade.push(strings.adjustmentMatched(matchedSkills.join(', ')));
+  else honestAdjustmentsMade.push(strings.adjustmentNoMatch);
+  if (analysis.missingKeywords.length) {
+    honestAdjustmentsMade.push(strings.adjustmentMissing(analysis.missingKeywords.join(', ')));
   }
-
-  const topMatchedNamesPt = analysis.strongMatches.length
-    ? analysis.strongMatches.join(', ')
-    : 'AWS (SAA-C03), Docker, GitHub Actions e ArgoCD';
-
-  const summaryPt = `Profissional DevOps / SRE (${profile.targetSeniority}) certificado AWS Solutions Architect Associate (SAA-C03), com foco prático em ${topMatchedNamesPt}. Experiência sólida em containerização com Docker, automação de pipelines CI/CD com GitHub Actions, entrega contínua GitOps com ArgoCD e escrita de manifestos YAML para Kubernetes. Perfil altamente adaptável ("camaleão"), com curva de aprendizado rápida para novas clouds e ferramentas de infraestrutura.`;
-
-  for (const exp of profile.experiences || []) {
-    const periodPt = translateCvText(exp.period || '', 'pt-BR');
-    const header = [exp.role, exp.company, periodPt ? `(${periodPt})` : ''].filter(Boolean).join(' — ');
-    const rewrittenSummaryPt = rewriteExperienceSummaryForJob(exp, job, allMatchedKeywords, 'pt-BR');
-    experienceBullets.push(`${header}: ${rewrittenSummaryPt}`);
+  if (experienceEntries.length) {
+    honestAdjustmentsMade.push(strings.adjustmentExperiences(experienceEntries.length));
   }
-
-  if ((profile.experiences || []).length > 0) {
-    honestAdjustmentsMade.push(
-      `Reescreveu e adaptou o Resumo da Experiência (${profile.experiences.length} experiência(s)) destacando as palavras-chave da vaga na ${job.company}.`
-    );
+  if (projects.length) {
+    honestAdjustmentsMade.push(strings.adjustmentProjects(projects.length, relevantProjects.length));
   }
-
-  for (const item of orderedSkills) {
-    experienceBullets.push(`${item.name}: ${item.framing}`);
+  if (untranslatedCount > 0) {
+    honestAdjustmentsMade.push(strings.adjustmentUntranslated(untranslatedCount));
   }
-
-  if (asksOtherCloud) {
-    experienceBullets.push(
-      'Adaptabilidade Multi-Cloud: Sólida base em arquitetura de nuvem validada pela certificação AWS SAA-C03 (IAM, redes/VPC, compute, storage e alta disponibilidade), permitindo rápida transição e operação em ambientes GCP, Azure ou OCI.'
-    );
-    honestAdjustmentsMade.push(
-      'Enquadrou a certificação AWS SAA-C03 como base de arquitetura Cloud transferível para a nuvem pedida na vaga (sem inventar experiência falsa).'
-    );
-  }
-
-  if (asksOtherCiCd) {
-    experienceBullets.push(
-      'Transição Rápida em CI/CD: Domínio prático de automação de esteiras (build, testes e deploy de containers) com GitHub Actions e ArgoCD, com fácil adaptação para GitLab CI, Jenkins ou Azure DevOps.'
-    );
-  }
-
-  honestAdjustmentsMade.push(
-    `Priorizou no topo do CV e no resumo as palavras-chave exatas encontradas na vaga (${topMatchedNamesPt}).`
-  );
-  honestAdjustmentsMade.push(
-    'Posicionou Kubernetes de forma 100% honesta conforme seu Perfil, passando no filtro de palavras-chave do ATS sem inventar senioridade.'
-  );
-
-  const k8sSkillPt = orderedSkills.find((s) => s.name === 'Kubernetes');
-  const k8sTextPt = k8sSkillPt
-    ? k8sSkillPt.framing
-    : 'Escrita e manutenção de manifestos YAML para Kubernetes integrados ao fluxo de containers e ArgoCD.';
-
-  const gupyApresentesePt = [
-    `Olá, time da ${job.company}! Tenho grande interesse na oportunidade de ${job.title}.`,
-    `Atuo na área de DevOps com foco prático na stack de Cloud, Containers e Automação: possuo a certificação AWS Certified Solutions Architect – Associate (SAA-C03), forte domínio em Docker, construção de pipelines CI/CD com Git e GitHub Actions e entrega contínua / GitOps com ArgoCD.`,
-    `No ecossistema Kubernetes: ${k8sTextPt} Além disso, conto com vivência prática em evolução constante com Terraform (IaC), Ansible e observabilidade com Grafana.`,
-    `Tenho facilidade extrema de adaptação a novas plataformas de Cloud e ferramentas de esteira, com curva de aprendizado muito rápida. Estou pronto para somar remotamente ao time da ${job.company}!`
-  ].join('\n\n');
 
   return {
-    language: 'pt-BR',
-    targetRoleTitle: `${job.title} — ${profile.titlePt}`,
-    summary: summaryPt,
-    certifications: profile.certifications,
+    language: targetLang,
+    targetRoleTitle: title ? `${job.title} — ${title}` : job.title,
+    summary,
+    certifications,
     educations: profile.educations || [],
+    projects,
     relevantProjects,
-    highlights: orderedSkills.slice(0, 5).map((s) => `${s.name}: ${s.framing}`),
+    languages,
+    highlights,
+    experienceEntries,
     experienceBullets,
     orderedSkills,
+    matchedSkills,
+    missingKeywords: analysis.missingKeywords,
     honestAdjustmentsMade,
     gupyKit: {
-      apresenteseText: gupyApresentesePt,
-      profileSummaryToUpdate: summaryPt,
-      experienceBlocksToUpdate: experienceBullets.slice(0, 5),
-      skillsTagsToAdd: profile.skills.map((s) => s.name)
+      apresenteseText: gupyParts.join('\n\n'),
+      profileSummaryToUpdate: summary,
+      experienceBlocksToUpdate: experienceEntries.map((e) => e.description).filter(Boolean),
+      skillsTagsToAdd: [...matchedSkills]
     }
   };
 }
@@ -527,65 +885,75 @@ export function generateRecruiterMessages(
   lang?: Language
 ): RecruiterMessages {
   const targetLang: Language = lang ?? detectJobLanguage(job.title);
-  const firstName = (job.recruiterName || '').trim().split(/\s+/)[0] || (targetLang === 'en' ? 'there' : 'tudo bem');
-  const shortRole = truncateText(job.title, 28);
-  const shortCompany = truncateText(job.company, 20);
-  const stackText = truncateText(
-    strongMatches.length ? strongMatches.slice(0, 3).join(', ') : 'AWS SAA-C03, Docker, ArgoCD',
-    38
-  );
+  const strings = STRINGS[targetLang];
+  const firstName = (job.recruiterName || '').trim().split(/\s+/)[0] || '';
+  const title = pickLocalized(profile.titlePt, profile.titleEn, targetLang).text;
+  const baseSummary = pickLocalized(profile.baseSummaryPt, profile.baseSummaryEn, targetLang).text;
+  const certifications = formatCertifications(profile);
+  const languages = localizeLanguages(profile.languages || [], targetLang);
+  const stack = strongMatches.slice(0, 3);
 
   const searchQuery = encodeURIComponent(`Tech Recruiter ${job.company}`);
   const linkedinSearchUrl = `https://www.linkedin.com/search/results/people/?keywords=${searchQuery}`;
 
-  if (targetLang === 'en') {
-    let inviteNote = `Hi ${truncateText(firstName, 14)}! I applied for ${shortRole} at ${shortCompany}. I work in DevOps (${stackText}, K8s YAML) and would love to connect!`;
-    if (inviteNote.length > 200) {
-      inviteNote = inviteNote.slice(0, 199).trimEnd() + '…';
-    }
-
-    const postAcceptDm = [
-      `Hi ${firstName === 'there' ? 'there' : firstName}, thanks for accepting my connection!`,
-      `I recently applied for the ${job.title} position at ${job.company} and wanted to briefly introduce myself.`,
-      `I work as a DevOps Engineer holding the AWS Solutions Architect Associate (SAA-C03) certification, with strong hands-on experience in Docker, CI/CD pipelines (GitHub Actions), GitOps with ArgoCD, and Kubernetes YAML manifests, plus familiarity with Terraform, Ansible, and Grafana.`,
-      `I adapt very quickly to new cloud providers and tooling and am looking for a 100% remote opportunity where I can make an immediate impact. I'd be happy to share my tailored CV here or chat whenever convenient for you!`
-    ].join('\n\n');
-
-    return {
-      language: 'en',
-      inviteNote,
-      inviteCharCount: inviteNote.length,
-      postAcceptDm,
-      emailSubject: `Application: ${job.title} — ${profile.name} (AWS SAA-C03 | Docker | CI/CD | ArgoCD)`,
-      emailBody: `${postAcceptDm}\n\nBest regards,\n${profile.name}\n${profile.email} | ${profile.linkedin}`,
-      linkedinSearchUrl
-    };
+  // Convite ≤200 caracteres, encurtando título/stack/vaga/empresa conforme preciso.
+  let inviteNote = '';
+  for (const [roleLen, companyLen, titleLen, stackLen] of [
+    [40, 30, 60, 60],
+    [32, 24, 44, 44],
+    [26, 20, 32, 32],
+    [20, 16, 24, 24],
+    [14, 12, 0, 16]
+  ] as const) {
+    const stackText = stackLen ? truncateText(stack.join(', '), stackLen) : '';
+    const titleText = titleLen ? truncateText(title, titleLen) : '';
+    const presentation = titleText
+      ? strings.recruiterWorksAs(titleText, stackText)
+      : stackText
+        ? strings.recruiterWorksWith(stackText)
+        : '';
+    inviteNote = strings.recruiterInvite(
+      strings.recruiterGreeting(truncateText(firstName, 14)),
+      truncateText(job.title, roleLen),
+      truncateText(job.company, companyLen),
+      presentation
+    );
+    if (inviteNote.length <= 200) break;
+  }
+  if (inviteNote.length > 200) {
+    inviteNote = inviteNote.slice(0, 199).trimEnd() + '…';
   }
 
-  const greeting = job.recruiterName?.trim() ? `Oi ${truncateText(firstName, 14)}, tudo bem?` : 'Olá, tudo bem?';
-  let inviteNotePt = `${greeting} Vi a vaga de ${shortRole} na ${shortCompany}. Atuo com DevOps (${stackText}, K8s YAML) e adoraria me conectar!`;
-  if (inviteNotePt.length > 200) {
-    inviteNotePt = inviteNotePt.slice(0, 199).trimEnd() + '…';
+  const dmParts: string[] = [strings.dmThanks(firstName), strings.dmApplied(job.title, job.company)];
+  const presentationParts: string[] = [];
+  if (title) presentationParts.push(title.endsWith('.') ? title : `${title}.`);
+  if (baseSummary) presentationParts.push(baseSummary);
+  else if (stack.length) presentationParts.push(strings.recruiterWorksWith(stack.join(', ')));
+  if (presentationParts.length) dmParts.push(presentationParts.join(' '));
+  if (certifications.length) dmParts.push(strings.certificationsLine(certifications.join('; ')));
+  if (languages.length) {
+    dmParts.push(
+      strings.languagesLine(
+        languages.map((l) => (l.proficiency ? `${l.language} (${l.proficiency})` : l.language)).join(', ')
+      )
+    );
   }
+  dmParts.push(strings.dmClosing);
+  const postAcceptDm = dmParts.join('\n\n');
 
-  const postAcceptDmPt = [
-    `${job.recruiterName?.trim() ? `Oi ${firstName}` : 'Olá'}, muito obrigado por aceitar a conexão!`,
-    `Me candidatei à vaga de ${job.title} na ${job.company} e quis mandar um oi direto para demonstrar meu interesse real na oportunidade.`,
-    `Hoje atuo como DevOps com certificação AWS Solutions Architect Associate (SAA-C03), experiência sólida em Docker, esteiras CI/CD com GitHub Actions, GitOps com ArgoCD e escrita de manifestos YAML em Kubernetes (além de prática com Terraform, Ansible e Grafana).`,
-    `Tenho uma curva de aprendizado muito rápida e me adapto fácil a qualquer stack Cloud/CI-CD. Caso queira dar uma olhada, posso te enviar meu CV atualizado por aqui. Muito obrigado pela atenção!`
-  ].join('\n\n');
+  const contactLine = [profile.email, profile.linkedin].filter(Boolean).join(' | ');
+  const emailBody = [postAcceptDm, `${strings.signOff}\n${profile.name}${contactLine ? `\n${contactLine}` : ''}`].join('\n\n');
 
   return {
-    language: 'pt-BR',
-    inviteNote: inviteNotePt,
-    inviteCharCount: inviteNotePt.length,
-    postAcceptDm: postAcceptDmPt,
-    emailSubject: `Candidatura: ${job.title} — ${profile.name} (AWS SAA-C03 | Docker | CI/CD | ArgoCD)`,
-    emailBody: `${postAcceptDmPt}\n\nAtenciosamente,\n${profile.name}\n${profile.email} | ${profile.linkedin}`,
+    language: targetLang,
+    inviteNote,
+    inviteCharCount: inviteNote.length,
+    postAcceptDm,
+    emailSubject: strings.emailSubject(job.title, profile.name, stack.join(' | ')),
+    emailBody,
     linkedinSearchUrl
   };
 }
-
 function decodePdfLiteralString(s: string): string {
   return s
     .replace(/\\(\d{3})/g, (_m, oct: string) => String.fromCharCode(parseInt(oct, 8)))
@@ -656,49 +1024,79 @@ export function formatPhoneMask(rawPhone: string): string {
   return rawPhone.trim();
 }
 
-export function extractProfileFromCvText(
-  rawText: string,
-  db: {
-    updateProfileInfo: (info: Record<string, unknown>) => Profile;
-    addCertification: (cert: { name: string; code?: string; issuer?: string; year?: string }) => Profile;
-    addEducation: (edu: { course: string; institution: string; degree: string; status?: string; year?: string }) => Profile;
-    clearPlaceholderEducations?: () => void;
-    clearPlaceholderExperiences?: () => void;
-    clearPlaceholderProjects?: () => void;
-    addPersonalProject: (proj: { name: string; techStack: string[]; descriptionPt: string; descriptionEn?: string; url?: string }) => Profile;
-    addLanguage?: (item: { language: string; proficiency: string }) => Profile;
-    addExperience?: (exp: { role: string; company: string; period?: string; descriptionPt: string; descriptionEn?: string }) => Profile;
-    upsertSkill: (skill: { name: string; category: string; level: SkillLevel; keywords: string[]; honestFramingPt: string; honestFramingEn: string }) => Profile;
-    getProfile: () => Profile;
-  }
-): Profile {
+export interface CvImportDatabase {
+  updateProfileInfo: (info: Record<string, unknown>) => Profile;
+  addCertification: (cert: { name: string; code?: string; issuer?: string; year?: string }) => Profile;
+  addEducation: (edu: { course: string; institution: string; degree: string; status?: string; year?: string }) => Profile;
+  clearPlaceholderEducations?: () => void;
+  clearPlaceholderExperiences?: () => void;
+  clearPlaceholderProjects?: () => void;
+  clearPlaceholderSkills?: () => void;
+  clearPlaceholderCertifications?: () => void;
+  clearPlaceholderLanguages?: () => void;
+  clearPlaceholderProfileInfo?: () => void;
+  addPersonalProject: (proj: { name: string; techStack: string[]; descriptionPt: string; descriptionEn?: string; url?: string }) => Profile;
+  addLanguage?: (item: { language: string; proficiency: string }) => Profile;
+  addExperience?: (exp: { role: string; company: string; period?: string; descriptionPt: string; descriptionEn?: string }) => Profile;
+  upsertSkill: (skill: { name: string; category: string; level: SkillLevel; keywords: string[]; honestFramingPt: string; honestFramingEn: string }) => Profile;
+  getProfile: () => Profile;
+}
+
+/**
+ * Importação de CV: limpa placeholders do seed (skills, certificações,
+ * idiomas, título/resumo inclusive) antes de extrair, para o perfil importado
+ * nunca herdar dados do autor/demo. Campos textuais são gravados só no idioma
+ * de origem do CV; o outro idioma fica vazio (sem tradução por dicionário).
+ */
+export function extractProfileFromCvText(rawText: string, db: CvImportDatabase): Profile {
   const lines = rawText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
+  const cvLang = detectJobLanguage(rawText);
 
   const curProfile = db.getProfile();
   const infoPatch: Record<string, string> = {};
 
   const ignoredHeaderRx = /^(curr[íi]culo|curriculum vitae|cv|resumo|summary|perfil|contato|contact|dados pessoais)$/i;
+  const isContactLine = (line: string): boolean =>
+    line.includes('@') ||
+    /https?:\/\/|linkedin\.com|github\.com/i.test(line) ||
+    /^\+?\d[\d\s()-]{7,}$/.test(line) ||
+    /^(e-?mail|telefone|celular|phone|whatsapp|linkedin|github)\s*:/i.test(line);
 
-  for (const line of lines.slice(0, 6)) {
-    const clean = line.replace(/^#+\s*/, '').replace(/^(nome|name)\s*:\s*/i, '').trim();
-    if (
-      clean.length >= 4 &&
-      clean.length <= 60 &&
-      !ignoredHeaderRx.test(clean) &&
-      !clean.includes('@') &&
-      !/https?:\/\/|linkedin\.com|github\.com/i.test(clean) &&
-      !/^\+?\d[\d\s()-]{7,}$/.test(clean) &&
-      !/^(e-?mail|telefone|celular|phone|whatsapp|linkedin|github)\s*:/i.test(clean)
-    ) {
+  let nameLineIndex = -1;
+  for (let i = 0; i < Math.min(lines.length, 6); i++) {
+    const clean = lines[i].replace(/^#+\s*/, '').replace(/^(nome|name)\s*:\s*/i, '').trim();
+    if (clean.length >= 4 && clean.length <= 60 && !ignoredHeaderRx.test(clean) && !isContactLine(clean)) {
       infoPatch.name = clean;
+      nameLineIndex = i;
       break;
     }
   }
   if (!infoPatch.name && /Seu Nome/i.test(curProfile.name || '')) {
     infoPatch.name = '';
+  }
+
+  // Título: linha logo abaixo do nome (ou "Cargo:/Title:" explícito).
+  const explicitTitle = lines
+    .map((l) => l.match(/^(cargo|t[íi]tulo|title|headline)\s*:\s*(.+)$/i)?.[2]?.trim())
+    .find(Boolean);
+  let extractedTitle = explicitTitle || '';
+  if (!extractedTitle && nameLineIndex >= 0) {
+    for (let i = nameLineIndex + 1; i < Math.min(lines.length, nameLineIndex + 4); i++) {
+      const candidate = lines[i].replace(/^#+\s*/, '').trim();
+      if (isContactLine(candidate) || ignoredHeaderRx.test(candidate)) continue;
+      if (/^(resumo|summary|forma[çc][ãa]o|education|experi[êe]ncia|experience|habilidades|skills|certifica|projetos|projects|idiomas|languages)\b/i.test(candidate)) break;
+      if (candidate.length >= 3 && candidate.length <= 90 && !candidate.includes(':')) {
+        extractedTitle = candidate;
+      }
+      break;
+    }
+  }
+  if (extractedTitle) {
+    if (cvLang === 'en') infoPatch.titleEn = extractedTitle;
+    else infoPatch.titlePt = extractedTitle;
   }
 
   const emailMatch = rawText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
@@ -729,16 +1127,16 @@ export function extractProfileFromCvText(
     infoPatch.github = '';
   }
 
-  // Always clear initial seed placeholder items when importing a CV so missing fields remain blank
-  if (db.clearPlaceholderProjects) {
-    db.clearPlaceholderProjects();
-  }
-  if (db.clearPlaceholderEducations) {
-    db.clearPlaceholderEducations();
-  }
-  if (db.clearPlaceholderExperiences) {
-    db.clearPlaceholderExperiences();
-  }
+  // Limpa TODOS os placeholders do seed antes de importar: importar um CV de
+  // backend num banco novo/demo não pode manter skills/certificação/idiomas/
+  // título/resumo semeados fundidos ao perfil real.
+  db.clearPlaceholderProjects?.();
+  db.clearPlaceholderEducations?.();
+  db.clearPlaceholderExperiences?.();
+  db.clearPlaceholderSkills?.();
+  db.clearPlaceholderCertifications?.();
+  db.clearPlaceholderLanguages?.();
+  db.clearPlaceholderProfileInfo?.();
 
   // Section-aware parsing
   type SectionType = 'header' | 'summary' | 'education' | 'certifications' | 'skills' | 'projects' | 'experience' | 'languages';
@@ -791,12 +1189,61 @@ export function extractProfileFromCvText(
   if (sections.summary.length > 0) {
     const joinedSummary = sections.summary.join(' ').trim();
     if (joinedSummary.length >= 25) {
-      infoPatch.baseSummaryPt = joinedSummary;
+      if (cvLang === 'en') infoPatch.baseSummaryEn = joinedSummary;
+      else infoPatch.baseSummaryPt = joinedSummary;
     }
   }
 
   if (Object.keys(infoPatch).length > 0) {
     db.updateProfileInfo(infoPatch);
+  }
+
+  // --- Skills: parse genérico da seção + termos do léxico citados no CV.
+  // Nível conservador 'evolving' e framing vazio: o usuário ajusta depois.
+  // Nada de presumir 'practical' nem inventar framing de catálogo.
+  const extractedSkillNames = new Map<string, string>(); // normalizado -> nome
+  const addExtractedSkill = (rawName: string) => {
+    const name = rawName.replace(/\s*\([^)]*\)\s*$/, '').replace(/^[-•*]\s*/, '').replace(/\.$/, '').trim();
+    if (!name || name.length > 40 || name.split(/\s+/).length > 4) return;
+    if (name.includes('@') || /^\d+$/.test(name)) return;
+    const key = normalizeTerm(name);
+    if (extractedSkillNames.has(key)) return;
+    extractedSkillNames.set(key, name);
+    const lexiconEntry = REQUIREMENT_LEXICON.find(
+      (entry) =>
+        normalizeTerm(entry.canonical) === key ||
+        entry.aliases.some((alias) => normalizeTerm(alias) === key)
+    );
+    const keywords = Array.from(
+      new Set([key, ...(lexiconEntry ? lexiconEntry.aliases.map((a) => normalizeTerm(a)) : [])])
+    );
+    db.upsertSkill({
+      name: lexiconEntry && normalizeTerm(lexiconEntry.canonical) !== key && name.length <= 3 ? lexiconEntry.canonical : name,
+      category: lexiconEntry?.category ?? 'Geral',
+      level: 'evolving',
+      keywords,
+      honestFramingPt: '',
+      honestFramingEn: ''
+    });
+  };
+
+  const skillLines = [
+    ...sections.skills,
+    ...lines
+      .map((l) => l.match(/^(habilidades( t[ée]cnicas)?|compet[êe]ncias|skills|technical skills|tecnologias|stack|ferramentas)\s*:\s*(.+)$/i)?.[3])
+      .filter((v): v is string => Boolean(v))
+  ];
+  for (const line of skillLines) {
+    for (const item of line.split(/[,|•;]/)) {
+      addExtractedSkill(item);
+    }
+  }
+  // Termos do léxico citados em qualquer parte do CV (experiência, projeto,
+  // resumo) são evidência de uso; entram como 'evolving' sem framing.
+  for (const entry of REQUIREMENT_LEXICON) {
+    if (entry.aliases.some((alias) => termMatches(rawText, alias))) {
+      addExtractedSkill(entry.canonical);
+    }
   }
 
   // Extract Educations (from education section + inline degree lines)
@@ -812,10 +1259,6 @@ export function extractProfileFromCvText(
   const uniqueEduLines = Array.from(new Set(eduLines.map((l) => l.replace(/^[-•*]\s*/, '').replace(/^(forma[çc][ãa]o|educa[çc][ãa]o|ensino)\s*:\s*/i, '').trim()))).filter(
     (l) => l.length > 8
   );
-
-  if (uniqueEduLines.length > 0 && db.clearPlaceholderEducations) {
-    db.clearPlaceholderEducations();
-  }
 
   for (const line of uniqueEduLines) {
     const yearMatch = line.match(/\b(20\d{2}|19\d{2})\b/);
@@ -843,16 +1286,30 @@ export function extractProfileFromCvText(
     });
   }
 
-  // Extract Certifications (from certifications section + known patterns)
+  // Extract Certifications (from certifications section + known patterns).
+  // Código só é registrado se estiver escrito no CV — nunca presumido.
+  const addedCertNames = new Set<string>();
   for (const certLine of sections.certifications) {
     const clean = certLine.replace(/^[-•*]\s*/, '').trim();
     if (clean.length < 4) continue;
     const yearMatch = clean.match(/\b(20\d{2})\b/);
     const codeMatch = clean.match(/\b([A-Z]{2,4}-[A-Z0-9]{2,4}|CKA|CKAD|CKS|KCNA|LPIC-\d)\b/i);
-    const withoutYear = clean.replace(/\(\s*20\d{2}\s*\)/g, '').trim();
-    const parts = withoutYear.split(/\s+[-–—|]\s+/);
-    const name = parts[0].trim();
-    const issuer = parts[1]?.trim() || '';
+    const withoutYear = clean
+      .replace(/\(\s*20\d{2}\s*\)/g, '')
+      .replace(/\(([A-Z]{2,4}-[A-Z0-9]{2,4}|CKA|CKAD|CKS|KCNA|LPIC-\d)\)/i, '')
+      .trim();
+    const parts = withoutYear.split(/\s+[-–—|]\s+/).map((p) => p.trim()).filter(Boolean);
+    let name = parts[0] || clean;
+    let issuer = '';
+    if (parts.length > 1) {
+      if (/^(associate|professional|specialty|fundamentals|expert|practitioner)$/i.test(parts[1])) {
+        name = `${name} - ${parts[1]}`;
+        issuer = parts[2] || '';
+      } else {
+        issuer = parts[1];
+      }
+    }
+    addedCertNames.add(normalizeTerm(name));
     db.addCertification({
       name,
       code: codeMatch ? codeMatch[1].toUpperCase() : '',
@@ -873,16 +1330,20 @@ export function extractProfileFromCvText(
   ];
 
   for (const kc of knownCerts) {
-    if (kc.rx.test(rawText)) {
-      db.addCertification({ name: kc.name, code: kc.code, issuer: kc.issuer, year: '' });
+    if (kc.rx.test(rawText) && !addedCertNames.has(normalizeTerm(kc.name))) {
+      const codeInText = new RegExp(`\\b${escapeRegex(kc.code)}\\b`, 'i').test(rawText);
+      db.addCertification({ name: kc.name, code: codeInText ? kc.code : '', issuer: kc.issuer, year: '' });
     }
   }
 
-  // Extract Personal Projects (including optional URL / Link)
-  const projLines = [
-    ...sections.projects,
-    ...lines.filter((l) => /^(projeto|project|homelab)\s*[:\-]/i.test(l) || /projeto pessoal\s*:/i.test(l))
-  ];
+  // Extract Personal Projects (including optional URL / Link).
+  // Sem stack detectada, techStack fica [] — nunca um fallback inventado.
+  const projLines = Array.from(
+    new Set([
+      ...sections.projects,
+      ...lines.filter((l) => /^(projeto|project|homelab)\s*[:\-]/i.test(l) || /projeto pessoal\s*:/i.test(l))
+    ])
+  );
   for (const pLine of projLines) {
     const cleaned = pLine.replace(/^[-•*]\s*/, '').replace(/^projeto( pessoal)?\s*:\s*/i, '').trim();
     if (cleaned.length < 8) continue;
@@ -893,22 +1354,20 @@ export function extractProfileFromCvText(
     const [rawName, ...rest] = withoutUrl.split(/\s*:\s*/);
     const projName = (rest.length > 0 ? rawName : withoutUrl.slice(0, 55)).trim();
     const projDesc = (rest.length > 0 ? rest.join(': ') : withoutUrl).trim();
-    const stackCandidates = ['Docker', 'Kubernetes', 'ArgoCD', 'AWS', 'Terraform', 'Ansible', 'Grafana', 'Prometheus', 'GitHub Actions', 'Linux', 'Kind', 'Python', 'Helm'];
-    const detectedStack = stackCandidates.filter((t) => new RegExp(t, 'i').test(cleaned));
+    const detectedStack = Array.from(extractedSkillNames.values()).filter((skillName) =>
+      termMatches(cleaned, skillName)
+    );
     db.addPersonalProject({
       name: projName,
-      techStack: detectedStack.length ? detectedStack : ['DevOps', 'Cloud'],
-      descriptionPt: translateCvText(projDesc, 'pt-BR'),
-      descriptionEn: translateCvText(projDesc, 'en'),
+      techStack: detectedStack,
+      descriptionPt: cvLang === 'pt-BR' ? projDesc : '',
+      descriptionEn: cvLang === 'en' ? projDesc : '',
       url: extractedUrl
     });
   }
 
   // Extract Professional Experience (from experience section)
   if (sections.experience.length > 0 && db.addExperience) {
-    if (db.clearPlaceholderExperiences) {
-      db.clearPlaceholderExperiences();
-    }
     let currentRole = '';
     let currentCompany = '';
     let currentPeriod = '';
@@ -921,8 +1380,8 @@ export function extractProfileFromCvText(
           role: currentRole,
           company: currentCompany,
           period: currentPeriod,
-          descriptionPt: translateCvText(desc, 'pt-BR'),
-          descriptionEn: translateCvText(desc, 'en')
+          descriptionPt: cvLang === 'pt-BR' ? desc : '',
+          descriptionEn: cvLang === 'en' ? desc : ''
         });
       }
       currentRole = '';
@@ -950,11 +1409,12 @@ export function extractProfileFromCvText(
     flushExp();
   }
 
-  // Extract Languages (from languages section + inline patterns)
+  // Extract Languages (from languages section + inline patterns),
+  // preservando a proficiência como escrita, sem inflar.
   if (db.addLanguage) {
     const langLines = [
       ...sections.languages,
-      ...lines.filter((l) => /\b(portugu[êe]s|ingl[êe]s|english|espanhol|spanish)\s*[:\-–(]/i.test(l))
+      ...lines.filter((l) => /\b(portugu[êe]s|ingl[êe]s|english|espanhol|spanish|franc[êe]s|french|alem[ãa]o|german)\s*[:\-–(]/i.test(l))
     ];
     const knownLangs = [
       { rx: /\b(portugu[êe]s|portuguese)\b/i, name: 'Português' },
@@ -966,98 +1426,22 @@ export function extractProfileFromCvText(
     for (const ll of langLines) {
       for (const kl of knownLangs) {
         if (kl.rx.test(ll)) {
-          const prof = /nativo|fluente|fluent|native|c1|c2/i.test(ll)
-            ? 'Nativo / Fluente'
+          const prof = /nativo|native/i.test(ll)
+            ? 'Nativo'
+            : /fluente|fluent|c1|c2/i.test(ll)
+            ? 'Fluente'
             : /avan[çc]ado|advanced|b2/i.test(ll)
             ? 'Avançado'
-            : /t[ée]cnico|leitura|technical/i.test(ll)
-            ? 'Intermediário / Técnico'
+            : /leitura|reading/i.test(ll)
+            ? 'Leitura Técnica'
             : /b[áa]sico|basic|a1|a2/i.test(ll)
             ? 'Básico'
+            : /intermedi[áa]rio|intermediate|b1/i.test(ll)
+            ? 'Intermediário'
             : 'Intermediário';
           db.addLanguage({ language: kl.name, proficiency: prof });
         }
       }
-    }
-  }
-
-  // Extract Skills from comprehensive catalog
-  const skillsCatalog: Array<{ name: string; category: string; kw: string[]; pt: string; en: string }> = [
-    {
-      name: 'Prometheus',
-      category: 'Observabilidade',
-      kw: ['prometheus', 'promql', 'alertmanager'],
-      pt: 'Coleta de métricas e monitoramento de ambientes e containers utilizando Prometheus.',
-      en: 'Metrics collection and container monitoring using Prometheus.'
-    },
-    {
-      name: 'Linux',
-      category: 'Sistemas',
-      kw: ['linux', 'ubuntu', 'debian', 'rhel', 'centos', 'bash', 'shell script'],
-      pt: 'Administração de ambientes Linux, automação via Shell Script/Bash e troubleshooting de rede e processos.',
-      en: 'Linux administration, Bash/Shell scripting automation, and network/process troubleshooting.'
-    },
-    {
-      name: 'Python',
-      category: 'Automação & Scripting',
-      kw: ['python', 'boto3'],
-      pt: 'Desenvolvimento de scripts de automação e integração de infraestrutura utilizando Python.',
-      en: 'Developing infrastructure automation scripts and integrations using Python.'
-    },
-    {
-      name: 'Helm',
-      category: 'Orquestração',
-      kw: ['helm', 'helm charts'],
-      pt: 'Empacotamento e parametrização de aplicações em Kubernetes utilizando Helm Charts.',
-      en: 'Packaging and templating Kubernetes applications using Helm Charts.'
-    },
-    {
-      name: 'GitLab CI',
-      category: 'CI/CD',
-      kw: ['gitlab ci', 'gitlab-ci'],
-      pt: 'Construção e manutenção de pipelines de integração e entrega contínua no GitLab CI.',
-      en: 'Building and maintaining CI/CD pipelines in GitLab CI.'
-    },
-    {
-      name: 'Jenkins',
-      category: 'CI/CD',
-      kw: ['jenkins', 'jenkinsfile'],
-      pt: 'Automação de esteiras de build e deploy contínuo utilizando Jenkins.',
-      en: 'Automating build and deployment pipelines using Jenkins.'
-    },
-    {
-      name: 'Azure',
-      category: 'Cloud',
-      kw: ['azure', 'microsoft azure', 'aks', 'azure devops'],
-      pt: 'Vivência em serviços de nuvem Microsoft Azure e esteiras Azure DevOps.',
-      en: 'Experience with Microsoft Azure cloud services and Azure DevOps pipelines.'
-    },
-    {
-      name: 'GCP (Google Cloud)',
-      category: 'Cloud',
-      kw: ['gcp', 'google cloud', 'gke'],
-      pt: 'Atuação com recursos de nuvem no Google Cloud Platform (GCP).',
-      en: 'Working with cloud infrastructure on Google Cloud Platform (GCP).'
-    },
-    {
-      name: 'Zabbix',
-      category: 'Observabilidade',
-      kw: ['zabbix'],
-      pt: 'Monitoramento de infraestrutura, servidores e ativos de rede com Zabbix.',
-      en: 'Infrastructure, server, and network monitoring using Zabbix.'
-    }
-  ];
-
-  for (const item of skillsCatalog) {
-    if (item.kw.some((k) => new RegExp(`(^|[^a-zA-Z0-9])${escapeRegex(k)}([^a-zA-Z0-9]|$)`, 'i').test(rawText))) {
-      db.upsertSkill({
-        name: item.name,
-        category: item.category,
-        level: 'practical',
-        keywords: item.kw,
-        honestFramingPt: item.pt,
-        honestFramingEn: item.en
-      });
     }
   }
 
